@@ -12,6 +12,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { redactEvidenceRequest } from "./redaction.ts";
+import { runResponseHygieneGate } from "./pii-masker.ts";
 
 const STATE_TYPE = "pix-state";
 /** 旧版（pentest-state）的 customType，仅用于旧会话读回迁移 */
@@ -726,6 +728,39 @@ function ipToInt(ip: string): number {
 // 端点接口资产台账操作函数
 // ---------------------------------------------------------------------------
 
+/** 归一化端点 URL 用于严格去重（剔除默认端口、hash 并排序查询参数） */
+export function normalizeEndpointUrl(rawUrl: string): string {
+	const trimmed = rawUrl.trim();
+	if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+	try {
+		const u = new URL(trimmed);
+		u.hash = "";
+		if ((u.protocol === "http:" && u.port === "80") || (u.protocol === "https:" && u.port === "443")) {
+			u.port = "";
+		}
+		if (Array.from(u.searchParams.keys()).length > 1) {
+			const sorted = Array.from(u.searchParams.entries()).sort(([a], [b]) => a.localeCompare(b));
+			u.search = "";
+			for (const [k, v] of sorted) u.searchParams.append(k, v);
+		}
+		return u.toString();
+	} catch {
+		return trimmed;
+	}
+}
+
+function nextEndpointId(): string {
+	let max = 0;
+	for (const ep of state.endpoints ?? []) {
+		const m = /^ep_(\d+)$/.exec(ep.id);
+		if (m) {
+			const n = Number.parseInt(m[1], 10);
+			if (n > max) max = n;
+		}
+	}
+	return `ep_${Math.max(max, (state.endpoints ?? []).length) + 1}`;
+}
+
 export function recordEndpoint(params: {
 	url: string;
 	method?: string;
@@ -736,20 +771,22 @@ export function recordEndpoint(params: {
 }): EndpointNode {
 	state.endpoints ??= [];
 	const method = (params.method || "GET").toUpperCase() as EndpointNode["method"];
-	const cleanUrl = params.url.trim();
-	const existing = state.endpoints.find((e) => e.url === cleanUrl && e.method === method);
+	const cleanUrl = normalizeEndpointUrl(params.url);
+	const existing = state.endpoints.find((e) => normalizeEndpointUrl(e.url) === cleanUrl && e.method === method);
 
 	if (existing) {
 		if (params.params && params.params.length > 0) {
 			const set = new Set([...(existing.params || []), ...params.params]);
 			existing.params = Array.from(set);
 		}
-		if (params.status) existing.status = params.status;
+		if (params.status && !isResolvedStatus(existing.status)) {
+			existing.status = params.status;
+		}
 		if (params.authRequired !== undefined) existing.authRequired = params.authRequired;
 		return existing;
 	}
 
-		const id = `ep_${state.endpoints.length + 1}`;
+		const id = nextEndpointId();
 		const node: EndpointNode = {
 			id,
 			url: cleanUrl,
@@ -783,10 +820,16 @@ export function recordEndpoint(params: {
 		options?: string | UpdateEndpointOptions,
 	): EndpointNode | null {
 		state.endpoints ??= [];
-		const ep = state.endpoints.find((e) => e.id === idOrUrl || e.url === idOrUrl);
+		const normalizedTarget = normalizeEndpointUrl(idOrUrl);
+		const ep = state.endpoints.find(
+			(e) => e.id === idOrUrl || e.url === idOrUrl || normalizeEndpointUrl(e.url) === normalizedTarget,
+		);
 		if (!ep) return null;
 
 		const opts: UpdateEndpointOptions = typeof options === "string" ? { vuln: options } : options || {};
+		const cleanReq = opts.evidenceRequest ? redactEvidenceRequest(opts.evidenceRequest) : undefined;
+		const cleanResp = opts.evidenceResponse ? runResponseHygieneGate(opts.evidenceResponse).sanitized : undefined;
+
 		ep.status = status;
 		ep.testedTimes = (ep.testedTimes || 0) + 1;
 		ep.lastTestedAt = new Date().toISOString();
@@ -795,8 +838,8 @@ export function recordEndpoint(params: {
 			ep.vulnerabilities ??= [];
 			if (!ep.vulnerabilities.includes(opts.vuln)) ep.vulnerabilities.push(opts.vuln);
 		}
-		if (opts.evidenceRequest) ep.evidenceRequest = opts.evidenceRequest;
-		if (opts.evidenceResponse) ep.evidenceResponse = opts.evidenceResponse;
+		if (cleanReq) ep.evidenceRequest = cleanReq;
+		if (cleanResp) ep.evidenceResponse = cleanResp;
 		if (opts.diffSignature) ep.diffSignature = opts.diffSignature;
 
 		if (status === "confirmed") {
@@ -815,8 +858,8 @@ export function recordEndpoint(params: {
 			timestamp: ep.lastTestedAt,
 			action: opts.action || `跃迁至 ${status}`,
 			status,
-			requestSnippet: opts.evidenceRequest ? opts.evidenceRequest.slice(0, 300) : undefined,
-			responseSnippet: opts.evidenceResponse ? opts.evidenceResponse.slice(0, 300) : undefined,
+			requestSnippet: cleanReq ? cleanReq.slice(0, 300) : undefined,
+			responseSnippet: cleanResp ? cleanResp.slice(0, 300) : undefined,
 			diffCharacteristic: opts.diffSignature || opts.vuln,
 			escalationLevel: ep.escalationLevel,
 		});

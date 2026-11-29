@@ -11,6 +11,7 @@
  */
 
 import { getState, ADAPTIVE_WINDOW } from "./state.ts";
+import { globalAdaptiveThrottler } from "./throttler.ts";
 
 function pacingCoefficient(recentResults: boolean[]): number {
 	if (recentResults.length === 0) return 1;
@@ -19,11 +20,13 @@ function pacingCoefficient(recentResults: boolean[]): number {
 	return Math.min(2, Math.max(0.5, coefficient));
 }
 
-/** 当前应等待的毫秒数（考虑 adaptive 开关） */
+/** 当前应等待的毫秒数（考虑 adaptive 开关与流控冷却期） */
 export function currentDelayMs(): number {
 	const state = getState();
 	const coefficient = state.adaptive ? pacingCoefficient(state.recentResults) : 1;
-	return Math.round(state.baseIntervalMs * coefficient);
+	const baseDelay = Math.round(state.baseIntervalMs * coefficient);
+	const throttle = globalAdaptiveThrottler.getReport();
+	return throttle.inCooldown ? Math.max(baseDelay, throttle.cooldownRemainingMs) : baseDelay;
 }
 
 /** 窗口统计（反思指令 / get_state 展示用） */

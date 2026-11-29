@@ -35,16 +35,50 @@ def npm_root():
     return out.stdout.strip()
 
 
+def backup_once(root, file_path):
+    """首次修改前保存原始文件到 .next/.pix-backup/，支持后续 --restore 回滚。"""
+    import shutil
+    rel = os.path.relpath(file_path, root)
+    bak = os.path.join(root, ".pix-backup", rel)
+    if not os.path.exists(bak):
+        os.makedirs(os.path.dirname(bak), exist_ok=True)
+        shutil.copy2(file_path, bak)
+
+
+def restore_backups(root):
+    """从 .next/.pix-backup/ 一键还原全部原始文件。"""
+    import shutil
+    bak_root = os.path.join(root, ".pix-backup")
+    if not os.path.isdir(bak_root):
+        print("[=] 未发现 .pix-backup 备份目录，无需还原")
+        return 0
+    restored = 0
+    for dirpath, _, filenames in os.walk(bak_root):
+        for fn in filenames:
+            src = os.path.join(dirpath, fn)
+            rel = os.path.relpath(src, bak_root)
+            dst = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+            restored += 1
+    print(f"[+] 已从 .pix-backup 还原 {restored} 个文件")
+    return restored
+
+
 def main():
     root = os.path.join(npm_root(), "@agegr", "pi-web", ".next")
     if not os.path.isdir(root):
         print("[!] 未找到 pi-web 安装目录:", root)
         sys.exit(1)
 
+    if "--restore" in sys.argv:
+        restore_backups(root)
+        return
+
     patched = skipped = 0
     for pattern in ("static/chunks/**/*.js", "server/**/*.js"):
         for f in glob.glob(os.path.join(root, pattern), recursive=True):
-            if os.sep + "cache" + os.sep in f:
+            if os.sep + "cache" + os.sep in f or os.sep + ".pix-backup" + os.sep in f:
                 continue
             try:
                 s = open(f, encoding="utf-8").read()
@@ -65,6 +99,7 @@ def main():
             if leftovers:
                 print("[!] 自检失败（仍有旧形态残留）:", os.path.relpath(f, root), leftovers[:2])
                 sys.exit(2)
+            backup_once(root, f)
             open(f, "w", encoding="utf-8").write(s2)
             print("[+] patched:", os.path.relpath(f, root), "（auto 形态", len(m), "处 / 全档形态", len(m2), "处）")
             patched += 1
@@ -160,6 +195,7 @@ def rebrand(root):
         n_brand = s2.count('children:"Pi Web"')
         s2 = s2.replace('children:"Pi Web"', 'children:"PiX"')
         if s2 != s:
+            backup_once(root, f)
             open(f, "w", encoding="utf-8").write(s2)
             print(
                 "[+] 品牌:", os.path.relpath(f, root),
@@ -180,6 +216,7 @@ def rebrand(root):
         except (UnicodeDecodeError, OSError):
             continue
         if "Pi Web" in s:
+            backup_once(root, f)
             open(f, "w", encoding="utf-8").write(s.replace('"Pi Web"', '"PiX"').replace("Pi Web", "PiX"))
             print("[+] 品牌(server):", os.path.relpath(f, root))
             brand_files += 1
@@ -222,6 +259,7 @@ def inject_title_fix(root):
         if "新建会话" in s or "New chat" in s:
             if not s.endswith("\n"):
                 s += "\n"
+            backup_once(root, f)
             open(f, "w", encoding="utf-8").write(s + "\n" + TITLE_FIX_SCRIPT)
             print("[+] 标题兜底已注入:", os.path.relpath(f, root))
             return

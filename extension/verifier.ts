@@ -145,3 +145,62 @@ export function evaluateDifferential(
 		summary: "响应差分未达到确定性门槛（无状态码分化且长度波动 < 20%），建议流转至 bypassing 深入变异",
 	};
 }
+
+function buildProbeTarget(probe: VerificationProbe, payload: string): { url: string; body?: string } {
+	const method = probe.method || "GET";
+	if (method === "GET") {
+		if (probe.targetUrl.includes("{{PAYLOAD}}")) {
+			return { url: probe.targetUrl.replace(/\{\{PAYLOAD\}\}/g, encodeURIComponent(payload)) };
+		}
+		const sep = probe.targetUrl.includes("?") ? "&" : "?";
+		return { url: `${probe.targetUrl}${sep}probe=${encodeURIComponent(payload)}` };
+	}
+	if (probe.bodyTemplate) {
+		return {
+			url: probe.targetUrl,
+			body: probe.bodyTemplate.includes("{{PAYLOAD}}")
+				? probe.bodyTemplate.replace(/\{\{PAYLOAD\}\}/g, payload)
+				: `${probe.bodyTemplate}${payload}`,
+		};
+	}
+	return { url: probe.targetUrl, body: payload };
+}
+
+async function sendSingleProbe(
+	probe: VerificationProbe,
+	payload: string,
+	timeoutMs = 10000,
+): Promise<{ status: number; body: string; timeMs: number }> {
+	const method = probe.method || "GET";
+	const built = buildProbeTarget(probe, payload);
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const start = Date.now();
+	try {
+		const res = await fetch(built.url, {
+			method,
+			headers: probe.headers,
+			body: method === "POST" ? built.body : undefined,
+			redirect: "manual",
+			signal: controller.signal,
+		});
+		const body = await res.text();
+		return { status: res.status, body, timeMs: Date.now() - start };
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * 主动执行真假双探针 HTTP 请求并计算机械差分（消除大模型手填响应参数的误差）
+ */
+export async function executeDifferentialProbe(
+	probe: VerificationProbe,
+	timeoutMs = 10000,
+): Promise<VerificationVerdict> {
+	const trueResp = await sendSingleProbe(probe, probe.truePayload, timeoutMs);
+	const falseResp = probe.falsePayload !== undefined
+		? await sendSingleProbe(probe, probe.falsePayload, timeoutMs)
+		: undefined;
+	return evaluateDifferential(probe, trueResp, falseResp);
+}

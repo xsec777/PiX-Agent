@@ -16,9 +16,24 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findRouteForIp, getAllSessions, type PivotSessionNode } from "./state.ts";
 import { TOOLS_ROOT } from "./toolbox-data.ts";
+import { CleanupRegistry, type CleanupSummary } from "./cleanup-watchdog.ts";
 
 const EXT_DIR = dirname(fileURLToPath(import.meta.url));
 const PROXYCHAINS_EXE = join(TOOLS_ROOT, "03_Intranet", "proxychains", "proxychains4.exe");
+let pivotCleanupRegistry: CleanupRegistry | null = null;
+
+export function getPivotCleanupRegistry(): CleanupRegistry {
+	const confDir = join(EXT_DIR, ".cache");
+	if (!existsSync(confDir)) mkdirSync(confDir, { recursive: true });
+	if (!pivotCleanupRegistry) {
+		pivotCleanupRegistry = new CleanupRegistry(confDir);
+	}
+	return pivotCleanupRegistry;
+}
+
+export async function cleanupPivotConfigs(): Promise<CleanupSummary> {
+	return getPivotCleanupRegistry().executeAllCleanup();
+}
 
 interface NativeProxyRule {
 	match: RegExp;
@@ -96,7 +111,8 @@ export function ensureMultiHopProxychainsConfig(sessions: PivotSessionNode[]): s
 	const confDir = join(EXT_DIR, ".cache");
 	if (!existsSync(confDir)) mkdirSync(confDir, { recursive: true });
 	const portsTag = sessions.map((s) => s.localListenPort).join("_");
-	const confPath = join(confDir, `proxychains_chain_${portsTag}.conf`);
+	const fileName = `proxychains_chain_${portsTag}.conf`;
+	const confPath = join(confDir, fileName);
 
 	const proxyLines = sessions.map((s) => `socks5 127.0.0.1 ${s.localListenPort}`).join("\n");
 	const confContent = `strict_chain
@@ -109,6 +125,10 @@ tcp_connect_time_out 8000
 ${proxyLines}
 `;
 	writeFileSync(confPath, confContent, "utf8");
+	const reg = getPivotCleanupRegistry();
+	if (!reg.getPendingItems().some((i) => i.target.endsWith(fileName))) {
+		reg.registerFile(fileName, "PiX proxychains 路由配置", "temp_config");
+	}
 	return confPath;
 }
 

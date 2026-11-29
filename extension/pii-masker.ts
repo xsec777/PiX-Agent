@@ -51,6 +51,9 @@ export function truncateEvidenceResponse(
 	if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > 3) {
 		throw new RangeError("maxItems must be an integer between 1 and 3");
 	}
+	if (rawResponse.includes("[证据样本已截断；")) {
+		return { truncatedText: rawResponse, truncated: false };
+	}
 	const { headers, body } = splitResponse(rawResponse);
 	const json = parseJson(body);
 	const counts: Array<{ label: string; count: number }> = [];

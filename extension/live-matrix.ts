@@ -19,12 +19,27 @@ import {
 	type EndpointNode,
 	type MatrixMetrics,
 } from "./state.ts";
+import { globalWorkerPool, type WorkerSlot } from "./worker-pool.ts";
+import { globalHostMutex, type HostLock } from "./concurrency.ts";
+import { globalAdaptiveThrottler, type ThrottleReport } from "./throttler.ts";
+import { redactEvidenceRequest } from "./redaction.ts";
+import { runResponseHygieneGate } from "./pii-masker.ts";
+
+export interface SwarmTelemetrySnapshot {
+	maxConcurrency: number;
+	activeSlots: number;
+	totalSlots: number;
+	slots: WorkerSlot[];
+	hostLocks: HostLock[];
+	throttle: ThrottleReport;
+}
 
 export interface LiveMatrixSnapshot {
 	version: string;
 	updatedAt: string;
 	lastSource: string;
 	metrics: MatrixMetrics;
+	swarm: SwarmTelemetrySnapshot;
 	currentFocus: EndpointNode | null;
 	hosts: HostNode[];
 	endpoints: EndpointNode[];
@@ -33,6 +48,39 @@ export interface LiveMatrixSnapshot {
 let debounceTimer: NodeJS.Timeout | null = null;
 let pendingSource = "initial";
 
+function sanitizeEndpointSnapshot(ep: EndpointNode): EndpointNode {
+	return {
+		...ep,
+		evidenceRequest: ep.evidenceRequest ? redactEvidenceRequest(ep.evidenceRequest) : undefined,
+		evidenceResponse: ep.evidenceResponse ? runResponseHygieneGate(ep.evidenceResponse).sanitized : undefined,
+	};
+}
+
+function buildLiveMatrixSnapshot(source: string): LiveMatrixSnapshot {
+	const metrics = getMatrixMetrics();
+	const pendingQueue = getPendingEndpointsQueue(1);
+	const currentFocus = pendingQueue.length > 0 ? sanitizeEndpointSnapshot(pendingQueue[0]) : null;
+	const poolMetrics = globalWorkerPool.getMetrics();
+
+	return {
+		version: "2.1.0",
+		updatedAt: new Date().toISOString(),
+		lastSource: source,
+		metrics,
+		swarm: {
+			maxConcurrency: poolMetrics.maxConcurrency,
+			activeSlots: poolMetrics.activeSlots,
+			totalSlots: poolMetrics.totalSlots,
+			slots: globalWorkerPool.getAllSlots(),
+			hostLocks: globalHostMutex.getAllLocks(),
+			throttle: globalAdaptiveThrottler.getReport(),
+		},
+		currentFocus,
+		hosts: getAllHosts(),
+		endpoints: getAllEndpoints().map(sanitizeEndpointSnapshot),
+	};
+}
+
 export function emitMatrixUpdate(source = "state_change"): void {
 	pendingSource = source;
 	if (debounceTimer) return;
@@ -40,45 +88,27 @@ export function emitMatrixUpdate(source = "state_change"): void {
 		debounceTimer = null;
 		flushLiveMatrix(pendingSource);
 	}, 500);
+	debounceTimer.unref?.();
 }
 
 export function flushLiveMatrix(source = "manual"): LiveMatrixSnapshot | null {
+	if (debounceTimer) {
+		clearTimeout(debounceTimer);
+		debounceTimer = null;
+	}
+	const snapshot = buildLiveMatrixSnapshot(source);
+	const payload = JSON.stringify(snapshot, null, 2);
+	const cwd = process.cwd();
+	const targetFile = join(cwd, "pix-live-matrix.json");
+	const tmpFile = join(cwd, `pix-live-matrix.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
 	try {
-		const cwd = process.cwd();
-		const targetFile = join(cwd, "pix-live-matrix.json");
-		const tmpFile = join(cwd, `pix-live-matrix.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
-
-		const metrics = getMatrixMetrics();
-		const pendingQueue = getPendingEndpointsQueue(1);
-		const currentFocus = pendingQueue.length > 0 ? pendingQueue[0] : null;
-
-		const snapshot: LiveMatrixSnapshot = {
-			version: "2.1.0",
-			updatedAt: new Date().toISOString(),
-			lastSource: source,
-			metrics,
-			currentFocus,
-			hosts: getAllHosts(),
-			endpoints: getAllEndpoints(),
-		};
-
-		writeFileSync(tmpFile, JSON.stringify(snapshot, null, 2), "utf8");
+		writeFileSync(tmpFile, payload, "utf8");
 		renameSync(tmpFile, targetFile);
 		return snapshot;
 	} catch {
 		// 容错处理：Windows 下若目标文件被独占，重试一次同步覆盖
 		try {
-			const fallbackFile = join(process.cwd(), "pix-live-matrix.json");
-			const snapshot: LiveMatrixSnapshot = {
-				version: "2.1.0",
-				updatedAt: new Date().toISOString(),
-				lastSource: source,
-				metrics: getMatrixMetrics(),
-				currentFocus: getPendingEndpointsQueue(1)[0] || null,
-				hosts: getAllHosts(),
-				endpoints: getAllEndpoints(),
-			};
-			writeFileSync(fallbackFile, JSON.stringify(snapshot, null, 2), "utf8");
+			writeFileSync(targetFile, payload, "utf8");
 			return snapshot;
 		} catch {
 			return null;

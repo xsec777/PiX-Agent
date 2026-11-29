@@ -9,8 +9,10 @@
  *   3. 导出：pix-report-<时间戳>.md 落盘（pi-web 直接渲染）
  */
 
-import { getState, type Node, type Edge } from "./state.ts";
+import { getState, getAllEndpoints, type Node, type Edge } from "./state.ts";
 import { mirroredNodeIds } from "./mirror.ts";
+import { assembleDataPlaneReport } from "./report-engine.ts";
+import { generateExecutiveSummary } from "./executive-summary.ts";
 
 interface ReportSnapshot {
 	generatedAt: string;
@@ -214,6 +216,22 @@ export function renderReport(): string {
 		}
 		L.push("");
 	}
+	const endpoints = getAllEndpoints();
+	if (endpoints.length > 0) {
+		const dataPlane = assembleDataPlaneReport({ targetName: snap.task?.title ?? snap.auth?.targets.join("、") });
+		const execSummary = generateExecutiveSummary(dataPlane, {
+			organizationName: snap.auth?.source ?? "受测目标体系",
+		});
+		L.push("## 四、接口台账客观证据与管理摘要（本地模板组装）");
+		L.push("");
+		L.push(`- 展示内容摘要（SHA-256）：\`${dataPlane.integritySignature}\``);
+		L.push("");
+		L.push(dataPlane.markdownContent);
+		L.push("");
+		L.push(execSummary.markdownContent);
+		L.push("");
+	}
+
 	L.push("## 附录D · 数据来源");
 	L.push("");
 	L.push("本报告由 PiX /report 从画板快照生成；原始过程见会话 JSONL（全量留痕）。");

@@ -12,6 +12,7 @@ import {
 	recordHost,
 	recordCredential,
 	recordEndpoint,
+	isResolvedStatus,
 	type HostService,
 	type NetworkScope,
 } from "./state.ts";
@@ -224,7 +225,7 @@ export function sniffAndHydrate(command: string, output: string): SniffSummary {
 		// 3. 嗅探 Web/API 接口资产台账 (Multi-Source Endpoint & Nuclei Sniffer)
 		// -----------------------------------------------------------------------
 		const staticExtRe = /\.(?:png|jpg|jpeg|gif|svg|ico|css|js|woff|woff2|ttf|eot|map|mp4|avi|mp3|pdf|doc|docx|xls|xlsx)(?:\?.*)?$/i;
-		const foundEndpoints = new Map<string, { method: "GET" | "POST" | "PUT" | "DELETE"; params?: string[]; vuln?: string; status?: "discovered" | "confirmed"; resp?: string }>();
+		const foundEndpoints = new Map<string, { method: "GET" | "POST" | "PUT" | "DELETE"; params?: string[]; vuln?: string; status?: "discovered" | "escalating"; resp?: string }>();
 
 		// 3.0 从命令行推导基准目标根 URL (Base URL)
 		let baseUrl: string | null = null;
@@ -245,7 +246,7 @@ export function sniffAndHydrate(command: string, output: string): SniffSummary {
 			}
 		}
 
-		const addDiscoveredEndpoint = (rawPathOrUrl: string, method: "GET" | "POST" | "PUT" | "DELETE" = "GET", extra?: { vuln?: string; status?: "discovered" | "confirmed"; resp?: string }) => {
+		const addDiscoveredEndpoint = (rawPathOrUrl: string, method: "GET" | "POST" | "PUT" | "DELETE" = "GET", extra?: { vuln?: string; status?: "discovered" | "escalating"; resp?: string }) => {
 			let fullUrl = rawPathOrUrl.trim();
 			if (!fullUrl || staticExtRe.test(fullUrl)) return;
 
@@ -286,11 +287,11 @@ export function sniffAndHydrate(command: string, output: string): SniffSummary {
 			const vulnId = m[1];
 			const severity = m[2].toLowerCase();
 			const targetUrl = m[3];
-			const isConfirmed = severity === "critical" || severity === "high" || severity === "medium";
+			const isHighConfidenceHit = severity === "critical" || severity === "high" || severity === "medium";
 			addDiscoveredEndpoint(targetUrl, "GET", {
 				vuln: `Nuclei [${severity.toUpperCase()}]: ${vulnId}`,
-				status: isConfirmed ? "confirmed" : "discovered",
-				resp: `[Nuclei命中] 规则: ${vulnId} · 严重度: ${severity}`,
+				status: isHighConfidenceHit ? "escalating" : "discovered",
+				resp: `[Nuclei线索] 规则: ${vulnId} · 严重度: ${severity}（待复测坐实）`,
 			});
 		}
 
@@ -345,8 +346,8 @@ export function sniffAndHydrate(command: string, output: string): SniffSummary {
 			if (data.vuln) {
 				node.vulnerabilities ??= [];
 				if (!node.vulnerabilities.includes(data.vuln)) node.vulnerabilities.push(data.vuln);
-				if (data.status === "confirmed") {
-					node.status = "confirmed";
+				if (data.status === "escalating" && !isResolvedStatus(node.status)) {
+					node.status = "escalating";
 					node.evidenceResponse = data.resp;
 				}
 			}

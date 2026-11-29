@@ -15,7 +15,7 @@ __pycache__/
 *.pyc
 
 # 工具树（1.5GB+，随目录分发不进 git）
-tools/
+/tools/
 
 # 内部设计文档（敏感/非交付）
 docs/PiX-改良方案-工具内置版.md

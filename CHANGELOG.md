@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.8.0（2026-11-29）— 工程模块化重构与状态机/取证基线加固
+
+- 扩展层模块化重构：将原 `extension/index.ts` 按职责拆分为 `mermaid.ts`、`hooks/`（`session.ts`、`tool-pipeline.ts`）、`commands/pix-commands.ts`（新增 `/report` 与 `/cleanup`）与 `tools/`（`graph-tools.ts`、`recon-pivot-tools.ts`、`endpoint-tools.ts`、`cred-scope-tools.ts`），同步递归更新 `tsconfig.json` 与 `scripts/install.mjs` 递归部署前强类型检查。
+- 状态机与取证合规强制接管：
+  - `state.ts` 接入 URL 规范化（`normalizeEndpointUrl`）与已终结状态（`confirmed` / `false_positive`）防降级覆写，并在 `updateEndpointStatus()` 强制执行 `redactEvidenceRequest` 与 `runResponseHygieneGate`（`pii-masker.ts` 对截断函数补充幂等保护）。
+  - `sniffer.ts` 将 Nuclei `medium`/`high`/`critical` 命中流转为 `escalating` 而非直接 `confirmed`，要求结合 `verifier.ts` 或人工复核确认。
+  - `exporter.ts` 新增 `maskSecretValue()` 与 `sanitizeEndpointForExport()`，默认脱敏导出凭据与敏感响应片段（可通过 `{ maskSecrets: false }` 显式关闭）。
+- 主动 HTTP 双探针与调度/矩阵耦合：
+  - `verifier.ts` 新增 `buildProbeTarget()`、`sendSingleProbe()` 与 `executeDifferentialProbe()` 纯本地/指定目标 HTTP 差分探针，并在 `verify_finding` 工具中支持可选主动探测。
+  - `pacing.ts` 耦合 `globalAdaptiveThrottler` 冷却窗口，`tool-pipeline.ts` 接入隧道自动前缀包装与速率反馈记录；`live-matrix.ts` 聚合只读 Swarm 遥测指标并自动清理防抖定时器；`report.ts` 对有端点的任务融合 `assembleDataPlaneReport` 与 `generateExecutiveSummary` 输出。
+  - `pivot-router.ts` 通过 `CleanupRegistry` 统一托管临时 `proxychains` 配置清理。
+- 运维脚本与诊断加固：`app/main.js` 与 `scripts/launcher.rs` 落盘后台服务日志到 `.pix/logs/`（超 2MB 自动截断），`scripts/patch-piweb.py` 增加 `.next/.pix-backup/` 首次备份与 `--restore` 回滚。
+- 回归测试：`acceptance/matrix.test.ts` 对齐 Nuclei `escalating` 语义，并新增 `acceptance/engineering-hardening.test.ts` 严格离线自测（含本地 `127.0.0.1` 临时 HTTP 服务验证）。
+
 ## 3.7.0（2026-11-26）— 本地子 Agent 模型偏好
 
 - 新增纯内存 `SubAgentModelPreference`，支持显式 FastTier 偏好、跟随主模型、输入校验和只读快照。

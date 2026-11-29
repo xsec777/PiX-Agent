@@ -1,6 +1,6 @@
-feat(model): 增加本地子 Agent 模型偏好 (v3.7.0)
+refactor(core): 工程模块化拆分与状态机/取证基线加固 (v3.8.0)
 
-- 新增纯内存 FastTier 偏好与跟随主模型回退，不读取或写入用户模型配置。
-- 新增严格离线测试与 CI，验证显式本地路由、快照、计数重置和初始空会话。
-- 同步版本、安装清单与文档；保留已有架构说明和安全修复。
-- 不纳入缺少工程上下文的 pi-web 片段，不宣称真实模型切换或 Web UI 已构建。
+- 将 extension/index.ts 按 hooks/、commands/、tools/ 与 mermaid.ts 模块化拆分，并配置递归 TS 编译与 install.mjs 部署前类型校验。
+- 在 state.ts、sniffer.ts、exporter.ts、pii-masker.ts 与 live-matrix.ts 强制串联 URL 规范化、已终结状态防覆写、Nuclei 命中先转 escalating 及证据/凭据默认脱敏导出。
+- 耦合 pacing 与 AdaptiveThrottler、在 verifier.ts 新增可选主动 HTTP 双探针（verify_finding）、接通 Swarm 矩阵只读遥测与 CleanupRegistry 临时配置托管，并融合报告数据面与执行摘要渲染。
+- 补全 app/main.js 与 launcher.rs 后台日志落盘、patch-piweb.py 首次备份及 --restore 回滚，并新增严格离线回归测试 acceptance/engineering-hardening.test.ts。

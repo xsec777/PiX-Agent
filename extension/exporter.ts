@@ -12,6 +12,8 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { redactEvidenceRequest } from "./redaction.ts";
+import { runResponseHygieneGate } from "./pii-masker.ts";
 import {
 	getState,
 	getAllHosts,
@@ -61,12 +63,32 @@ export interface GroundTruthData {
 
 const clean = (t: string) => t.replace(/[|`]/g, "/").replace(/\s*\n+\s*/g, " ").trim();
 
+function maskSecretValue(value: string): string {
+	return value.length > 8 ? `${value.slice(0, 4)}...${value.slice(-4)}` : "******";
+}
+
+function sanitizeEndpointForExport(ep: EndpointNode): EndpointNode {
+	return {
+		...ep,
+		evidenceRequest: ep.evidenceRequest ? redactEvidenceRequest(ep.evidenceRequest) : undefined,
+		evidenceResponse: ep.evidenceResponse ? runResponseHygieneGate(ep.evidenceResponse).sanitized : undefined,
+		testHistory: (ep.testHistory || []).map((rec) => ({
+			...rec,
+			requestSnippet: rec.requestSnippet ? redactEvidenceRequest(rec.requestSnippet) : undefined,
+			responseSnippet: rec.responseSnippet ? runResponseHygieneGate(rec.responseSnippet).sanitized : undefined,
+		})),
+	};
+}
+
 /**
  * 提取全量不可篡改的事实快照对象 (Ground Truth Object)
  */
-export function buildGroundTruth(): GroundTruthData {
+export function buildGroundTruth(options: { maskSecrets?: boolean } = {}): GroundTruthData {
+	const maskSecrets = options.maskSecrets !== false;
 	const state = getState();
 	const findings = state.nodes.filter((n) => n.type === "finding" && n.status === "confirmed");
+	const credentials = getAllCredentials().map((c) => (maskSecrets ? { ...c, value: maskSecretValue(c.value) } : { ...c }));
+	const endpoints = getAllEndpoints().map((ep) => (maskSecrets ? sanitizeEndpointForExport(ep) : ep));
 
 	return {
 		exportedAt: new Date().toISOString(),
@@ -85,16 +107,16 @@ export function buildGroundTruth(): GroundTruthData {
 		},
 		hosts: getAllHosts(),
 		sessions: getAllSessions(),
-		credentials: getAllCredentials(),
-		endpoints: getAllEndpoints(),
+		credentials,
+		endpoints,
 		findings: findings.map((f) => ({
 			id: f.id,
 			title: f.label,
 			confidence: f.confidence,
 			tags: f.tags,
 			detail: f.detail,
-			evidenceRequest: f.evidenceRequest,
-			evidenceResponse: f.evidenceResponse,
+			evidenceRequest: f.evidenceRequest && maskSecrets ? redactEvidenceRequest(f.evidenceRequest) : f.evidenceRequest,
+			evidenceResponse: f.evidenceResponse && maskSecrets ? runResponseHygieneGate(f.evidenceResponse).sanitized : f.evidenceResponse,
 			affectedCount: f.affectedCount,
 			sampleProof: f.sampleProof,
 			discoveredAt: f.createdAt,
@@ -106,8 +128,8 @@ export function buildGroundTruth(): GroundTruthData {
 /**
  * 导出不可篡改的 JSON 格式事实底表 (pix-facts-<ts>.json)
  */
-export function exportGroundTruthJson(): { file: string; data: GroundTruthData } {
-	const data = buildGroundTruth();
+export function exportGroundTruthJson(options: { maskSecrets?: boolean } = {}): { file: string; data: GroundTruthData } {
+	const data = buildGroundTruth(options);
 	const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 	const file = join(process.cwd(), `pix-facts-${ts}.json`);
 	writeFileSync(file, JSON.stringify(data, null, 2), "utf8");

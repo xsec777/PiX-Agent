@@ -4,11 +4,25 @@
 // ==============================================================================
 
 use std::env;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+
+fn open_log_stdio(project_dir: &Path, name: &str) -> (Stdio, Stdio) {
+    let log_dir = project_dir.join(".pix").join("logs");
+    if fs::create_dir_all(&log_dir).is_ok() {
+        let log_path = log_dir.join(format!("{}.log", name));
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+            if let Ok(err_file) = file.try_clone() {
+                return (Stdio::from(file), Stdio::from(err_file));
+            }
+        }
+    }
+    (Stdio::null(), Stdio::null())
+}
 
 const PORT: u16 = 30141;
 
@@ -114,31 +128,33 @@ fn start_web(project_dir: &Path) {
     // 3. 启动模型缓存同步器
     let sync_script = project_dir.join("scripts").join("models-sync.mjs");
     if sync_script.exists() {
+        let (out_stdio, err_stdio) = open_log_stdio(project_dir, "models-sync");
         let _ = Command::new("node")
             .arg(&sync_script)
             .arg("--watch")
             .current_dir(project_dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(out_stdio)
+            .stderr(err_stdio)
             .spawn();
     }
 
     // 4. 启动 pi-web 服务
     println!("  -> 拉起 pi-web 原生后端服务...");
+    let (web_out, web_err) = open_log_stdio(project_dir, "pi-web");
     if let Some(pi_web_js) = find_pi_web_entry(project_dir) {
         let _ = Command::new("node")
             .arg(&pi_web_js)
             .arg("--no-open")
             .current_dir(project_dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(web_out)
+            .stderr(web_err)
             .spawn();
     } else {
         let _ = Command::new("cmd")
             .args(["/c", "pi-web", "--no-open"])
             .current_dir(project_dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(web_out)
+            .stderr(web_err)
             .spawn();
     }
 

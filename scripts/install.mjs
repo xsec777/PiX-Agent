@@ -18,7 +18,7 @@
  *   - 不装 skill（三大渗透技能包按 README §技能 自行接入）
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -27,7 +27,24 @@ import { execSync, spawnSync } from "node:child_process";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const EXT_SRC = join(ROOT, "extension");
 const EXT_DST = join(homedir(), ".pi", "agent", "extensions", "pix");
-const FILES = ["index.ts", "state.ts", "rules.ts", "pacing.ts", "guard.ts", "gate.ts", "sensor.ts", "mirror.ts", "toolbox.ts", "toolbox-data.ts", "pivot-router.ts", "tactical-loader.ts", "exporter.ts", "sniffer.ts", "live-matrix.ts", "matrix-view.ts", "artifacts.ts", "verifier.ts", "mutator.ts", "task-envelope.ts", "termination.ts", "watchdog.ts", "worker-pool.ts", "concurrency.ts", "throttler.ts", "model-tiering.ts", "escalation.ts", "redaction.ts", "pii-masker.ts", "ad-safety.ts", "tunnel-gate.ts", "cleanup-watchdog.ts", "report-engine.ts", "executive-summary.ts", "subagent-config.ts", "worker-result.ts", "package.json", "package-lock.json"];
+
+function collectExtensionFiles(dir, relBase = "") {
+	if (!existsSync(dir)) return [];
+	const out = [];
+	for (const entry of readdirSync(dir)) {
+		if (entry === "node_modules" || entry.startsWith(".")) continue;
+		const full = join(dir, entry);
+		const rel = relBase ? join(relBase, entry) : entry;
+		if (statSync(full).isDirectory()) {
+			out.push(...collectExtensionFiles(full, rel));
+		} else {
+			out.push(rel);
+		}
+	}
+	return out;
+}
+
+const FILES = collectExtensionFiles(EXT_SRC);
 
 /** 路径配置链（改良8）：install 时把实际仓库 tools 根写入 pix-config.json，跨机分发零手工 */
 function writePixConfig() {
@@ -59,7 +76,20 @@ function status() {
 	}
 }
 
+function typecheckExt() {
+	const tscBin = join(EXT_SRC, "node_modules", "typescript", "bin", "tsc");
+	const tsconfig = join(EXT_SRC, "tsconfig.json");
+	if (!existsSync(tscBin) || !existsSync(tsconfig)) return;
+	const res = spawnSync(process.execPath, [tscBin, "-p", tsconfig], { cwd: ROOT, encoding: "utf8" });
+	if (res.status !== 0) {
+		throw new Error(`扩展 TypeScript 校验未通过，中止同步：\n${res.stdout || ""}\n${res.stderr || ""}`);
+	}
+}
+
 function installExt() {
+	if (!process.argv.includes("--skip-typecheck")) {
+		typecheckExt();
+	}
 	mkdirSync(EXT_DST, { recursive: true });
 	for (const f of FILES) {
 		const src = join(EXT_SRC, f);

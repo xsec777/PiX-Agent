@@ -77,7 +77,7 @@ const sniffRes = sniffAndHydrate("dirsearch -u https://auth.target.corp", sample
 assert.ok(sniffRes.endpoints >= 2, "应至少自动提取 2 个端点");
 const allEps = getAllEndpoints();
 assert.ok(allEps.some((e) => e.url.includes("dashboard.php")), "应提取到 dirsearch 路径");
-assert.ok(allEps.some((e) => e.url.includes("greeting") && e.status === "confirmed"), "Nuclei 高危漏洞应自动确认为 confirmed");
+assert.ok(allEps.some((e) => e.url.includes("greeting") && e.status === "escalating" && Boolean(e.vulnerabilities?.some((v) => v.includes("cve-2022-22965")))), "Nuclei 高危命中应自动入账为 escalating 待复验");
 console.log("  → 通过 ✓");
 
 // ---------------------------------------------------------------------------

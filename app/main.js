@@ -83,20 +83,37 @@ function resolveWorkDir() {
   return PROJECT_DIR;
 }
 
+function openServiceLogFd(workDir, name) {
+  try {
+    const fs = require("fs");
+    const logDir = path.join(workDir, ".pix", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, `${name}.log`);
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 2 * 1024 * 1024) {
+      fs.truncateSync(logFile, 0);
+    }
+    return fs.openSync(logFile, "a");
+  } catch {
+    return "ignore";
+  }
+}
+
 function startBackendServer() {
   const piWebJs = findPiWebJs();
   const workDir = resolveWorkDir();
+  const logFd = openServiceLogFd(workDir, "pi-web");
+  const stdio = typeof logFd === "number" ? ["ignore", logFd, logFd] : "ignore";
   if (piWebJs) {
     backendProcess = spawn("node", [piWebJs, "--no-open"], {
       cwd: workDir,
       windowsHide: true,
-      stdio: "ignore"
+      stdio
     });
   } else {
     backendProcess = spawn("cmd.exe", ["/c", "pi-web", "--no-open"], {
       cwd: workDir,
       windowsHide: true,
-      stdio: "ignore"
+      stdio
     });
   }
 }
@@ -107,11 +124,14 @@ async function ensureMatrixServer() {
   const matrixScript = path.join(PROJECT_DIR, "scripts", "matrix-server.mjs");
   if (!require("fs").existsSync(matrixScript)) return false;
 
+  const workDir = resolveWorkDir();
+  const logFd = openServiceLogFd(workDir, "matrix");
+  const stdio = typeof logFd === "number" ? ["ignore", logFd, logFd] : "ignore";
   matrixProcess = spawn("node", [matrixScript], {
-    cwd: resolveWorkDir(),
+    cwd: workDir,
     env: { ...process.env, PIX_MATRIX_HOST: "127.0.0.1", PIX_MATRIX_PORT: String(MATRIX_PORT) },
     windowsHide: true,
-    stdio: "ignore"
+    stdio
   });
   matrixProcess.once("error", () => { matrixProcess = null; });
   matrixProcess.once("exit", () => { matrixProcess = null; });

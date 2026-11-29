@@ -48,5 +48,8 @@ jobs:
       - name: Run tactical-loader regression
         run: node --experimental-strip-types acceptance/tactical-loader-v2.7.test.ts
 
+      - name: Run engineering-hardening regression
+        run: node --experimental-strip-types acceptance/engineering-hardening.test.ts
+
       - name: Verify Environment Doctor
         run: node scripts/pix-doctor.mjs
