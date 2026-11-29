@@ -1,6 +1,6 @@
-refactor(core): 工程模块化拆分与状态机/取证基线加固 (v3.8.0)
+fix(hygiene): 加固全链路脱敏、凭据隔离与落盘卫生防线
 
-- 将 extension/index.ts 按 hooks/、commands/、tools/ 与 mermaid.ts 模块化拆分，并配置递归 TS 编译与 install.mjs 部署前类型校验。
-- 在 state.ts、sniffer.ts、exporter.ts、pii-masker.ts 与 live-matrix.ts 强制串联 URL 规范化、已终结状态防覆写、Nuclei 命中先转 escalating 及证据/凭据默认脱敏导出。
-- 耦合 pacing 与 AdaptiveThrottler、在 verifier.ts 新增可选主动 HTTP 双探针（verify_finding）、接通 Swarm 矩阵只读遥测与 CleanupRegistry 临时配置托管，并融合报告数据面与执行摘要渲染。
-- 补全 app/main.js 与 launcher.rs 后台日志落盘、patch-piweb.py 首次备份及 --restore 回滚，并新增严格离线回归测试 acceptance/engineering-hardening.test.ts。
+- 扩展 redaction.ts 与 pii-masker.ts 规则边界（Proxy-Authorization、行内 CLI 鉴权头、Set-Cookie 片段、URL user:pass@、表单参数及常见 JWT/云 AK 前缀），统一提供 sanitizeUrl、maskSecretValue 与 sanitizeEvidenceText 并保持二次幂等。
+- 在 state.ts 的 persist() 会话日志与 pix-state.json 磁盘快照、以及 graph-tools.ts 的 get_state/record_fact/record_capability 强制脱敏凭据与敏感正文，消除明文凭据外泄风险。
+- 在 exporter.ts（含 exportTargetsCsv）、report.ts、live-matrix.ts、matrix-view.ts、verifier.ts 与 artifacts.ts 补齐 URL/响应切片/命令行产物全链路清洗。
+- 在 acceptance/engineering-hardening.test.ts 补充端到端脱敏与落盘防线回归断言。

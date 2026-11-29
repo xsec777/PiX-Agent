@@ -15,6 +15,9 @@
  *    供 record_fact / update_endpoint 直接绑定存证。
  */
 
+import { sanitizeUrl } from "./redaction.ts";
+import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
+
 export interface VerificationProbe {
 	targetUrl: string;
 	method?: "GET" | "POST";
@@ -47,50 +50,61 @@ const SQL_ERROR_PATTERNS = [
 	/ora-00933: sql command not properly ended/i,
 ];
 
+function sanitizeVerdict(verdict: VerificationVerdict): VerificationVerdict {
+	return {
+		...verdict,
+		summary: sanitizeEvidenceText(verdict.summary),
+		diffSignature: verdict.diffSignature ? sanitizeEvidenceText(verdict.diffSignature) : undefined,
+		evidenceRequest: verdict.evidenceRequest ? sanitizeEvidenceText(verdict.evidenceRequest) : undefined,
+		evidenceResponse: verdict.evidenceResponse ? runResponseHygieneGate(verdict.evidenceResponse).sanitized : undefined,
+	};
+}
+
 /** 评估两次 HTTP 探针响应的机械差分 */
 export function evaluateDifferential(
 	probe: VerificationProbe,
 	trueResp: { status: number; body: string; timeMs: number },
 	falseResp?: { status: number; body: string; timeMs: number },
 ): VerificationVerdict {
+	const safeTargetUrl = sanitizeUrl(probe.targetUrl);
 	// 1. 时间盲注机械差分判定
 	if (probe.vulnType === "sqli_time") {
 		const delayThresholdMs = 4000;
 		if (trueResp.timeMs >= delayThresholdMs) {
 			const baselineTime = falseResp ? falseResp.timeMs : 500;
 			if (trueResp.timeMs - baselineTime >= 3500) {
-				return {
+				return sanitizeVerdict({
 					reproduced: true,
 					verdict: "confirmed",
 					confidence: "high",
 					summary: `时间盲注差分坐实：延时探针触发 ${trueResp.timeMs}ms (基线: ${baselineTime}ms，有效时延差 > 3500ms)`,
 					diffSignature: `TimeDelay_${trueResp.timeMs}ms_vs_${baselineTime}ms`,
-					evidenceRequest: `${probe.method || "GET"} ${probe.targetUrl} (Payload: ${probe.truePayload})`,
+					evidenceRequest: `${probe.method || "GET"} ${safeTargetUrl} (Payload: ${probe.truePayload})`,
 					evidenceResponse: `HTTP ${trueResp.status} OK [Time: ${trueResp.timeMs}ms, 确认达到强制延时阈值]`,
-				};
+				});
 			}
 		}
-		return {
+		return sanitizeVerdict({
 			reproduced: false,
 			verdict: "inconclusive",
 			confidence: "low",
 			summary: `时延未达预期：探测时延 ${trueResp.timeMs}ms 未突破 4000ms 阈值`,
-		};
+		});
 	}
 
 	// 2. 报错注入指纹匹配
 	for (const pat of SQL_ERROR_PATTERNS) {
 		if (pat.test(trueResp.body)) {
 			const hit = trueResp.body.match(pat)?.[0] || "SQL Error";
-			return {
+			return sanitizeVerdict({
 				reproduced: true,
 				verdict: "confirmed",
 				confidence: "high",
 				summary: `数据库底层报错特征确证：命中指纹「${hit}」`,
 				diffSignature: `SQL_Error_Pattern_${hit.slice(0, 20)}`,
-				evidenceRequest: `${probe.method || "GET"} ${probe.targetUrl} (Payload: ${probe.truePayload})`,
+				evidenceRequest: `${probe.method || "GET"} ${safeTargetUrl} (Payload: ${probe.truePayload})`,
 				evidenceResponse: `HTTP ${trueResp.status}\n${trueResp.body.slice(0, 300)}...`,
-			};
+			});
 		}
 	}
 
@@ -103,47 +117,47 @@ export function evaluateDifferential(
 
 		// 状态码差分 (例如 200 vs 403 / 500)
 		if (statusDiff && (trueResp.status === 200 || falseResp.status === 200)) {
-			return {
+			return sanitizeVerdict({
 				reproduced: true,
 				verdict: "confirmed",
 				confidence: "high",
 				summary: `状态码显式差分坐实：真探针返回 HTTP ${trueResp.status}，假探针返回 HTTP ${falseResp.status}`,
 				diffSignature: `StatusDiff_${trueResp.status}_vs_${falseResp.status}`,
-				evidenceRequest: `[TRUE] ${probe.targetUrl} (Payload: ${probe.truePayload})\n[FALSE] (Payload: ${probe.falsePayload})`,
+				evidenceRequest: `[TRUE] ${safeTargetUrl} (Payload: ${probe.truePayload})\n[FALSE] (Payload: ${probe.falsePayload})`,
 				evidenceResponse: `[TRUE HTTP ${trueResp.status}] 长度 ${trueResp.body.length} 字节\n[FALSE HTTP ${falseResp.status}] 长度 ${falseResp.body.length} 字节`,
-			};
+			});
 		}
 
 		// 响应体长度波动率 > 20%
 		if (changeRate >= 20) {
-			return {
+			return sanitizeVerdict({
 				reproduced: true,
 				verdict: "confirmed",
 				confidence: "medium",
 				summary: `布尔内容差分坐实：真假探针长度变化率达 ${changeRate.toFixed(1)}% (真: ${trueResp.body.length}B, 假: ${falseResp.body.length}B)`,
 				diffSignature: `LengthChange_${changeRate.toFixed(1)}%`,
-				evidenceRequest: `[TRUE] ${probe.targetUrl}\nPayload: ${probe.truePayload}`,
+				evidenceRequest: `[TRUE] ${safeTargetUrl}\nPayload: ${probe.truePayload}`,
 				evidenceResponse: `[TRUE Length] ${trueResp.body.length} Bytes vs [FALSE Length] ${falseResp.body.length} Bytes`,
-			};
+			});
 		}
 
 		// 两次完全一致，说明参数被无害化过滤
 		if (!statusDiff && lenDiff === 0) {
-			return {
+			return sanitizeVerdict({
 				reproduced: false,
 				verdict: "rejected",
 				confidence: "high",
 				summary: "真假探针响应完全对称一致，未发现任何逻辑分支分化，漏洞被有效防御",
-			};
+			});
 		}
 	}
 
-	return {
+	return sanitizeVerdict({
 		reproduced: false,
 		verdict: "inconclusive",
 		confidence: "low",
 		summary: "响应差分未达到确定性门槛（无状态码分化且长度波动 < 20%），建议流转至 bypassing 深入变异",
-	};
+	});
 }
 
 function buildProbeTarget(probe: VerificationProbe, payload: string): { url: string; body?: string } {

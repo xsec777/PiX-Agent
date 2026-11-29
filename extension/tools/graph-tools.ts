@@ -24,8 +24,8 @@ import {
 } from "../state.ts";
 import { currentDelayMs, failureRate } from "../pacing.ts";
 import { toMermaid } from "../mermaid.ts";
-import { redactEvidenceRequest } from "../redaction.ts";
-import { runResponseHygieneGate } from "../pii-masker.ts";
+import { maskSecretValue, redactEvidenceRequest } from "../redaction.ts";
+import { runResponseHygieneGate, sanitizeEvidenceText } from "../pii-masker.ts";
 
 export function registerGraphTools(pi: ExtensionAPI): void {
 	pi.registerTool({
@@ -80,16 +80,16 @@ export function registerGraphTools(pi: ExtensionAPI): void {
 			const node: Node = {
 				id: nextId(params.type as NodeType),
 				type: params.type as NodeType,
-				label: params.label,
+				label: sanitizeEvidenceText(params.label),
 				createdAt: new Date().toISOString(),
 			};
 			if (params.tags && params.tags.length > 0) node.tags = params.tags;
-			if (params.detail) node.detail = params.detail;
+			if (params.detail) node.detail = sanitizeEvidenceText(params.detail);
 			if (params.confidence) node.confidence = params.confidence;
 			if (params.evidenceRequest) node.evidenceRequest = redactEvidenceRequest(params.evidenceRequest);
 			if (params.evidenceResponse) node.evidenceResponse = runResponseHygieneGate(params.evidenceResponse).sanitized;
 			if (params.affectedCount !== undefined) node.affectedCount = params.affectedCount;
-			if (params.sampleProof) node.sampleProof = params.sampleProof;
+			if (params.sampleProof) node.sampleProof = sanitizeEvidenceText(params.sampleProof);
 			state.nodes.push(node);
 
 			let edgeNote = "";
@@ -132,11 +132,13 @@ export function registerGraphTools(pi: ExtensionAPI): void {
 			const state = getState();
 			let id = params.capability_id;
 			if (state.nodes.some((n) => n.id === id)) id = nextId("capability");
+			const safeLabel = sanitizeEvidenceText(params.description);
+			const safeEvidence = sanitizeEvidenceText(params.evidence);
 			const node: Node = {
 				id,
 				type: "capability",
-				label: params.description,
-				detail: params.evidence,
+				label: safeLabel,
+				detail: safeEvidence,
 				createdAt: new Date().toISOString(),
 			};
 			if (params.tags && params.tags.length > 0) node.tags = params.tags;
@@ -144,7 +146,7 @@ export function registerGraphTools(pi: ExtensionAPI): void {
 			pushResult(true);
 			persist(pi);
 			return {
-				content: [{ type: "text", text: `已记录能力 ${id}：「${params.description}」（证据: ${params.evidence}）` }],
+				content: [{ type: "text", text: `已记录能力 ${id}：「${safeLabel}」（证据: ${safeEvidence}）` }],
 				details: { nodeId: id },
 			};
 		},
@@ -204,12 +206,25 @@ export function registerGraphTools(pi: ExtensionAPI): void {
 						failureRate: Number(rate.toFixed(2)),
 						windowFull: full,
 					},
-					nodes: state.nodes,
+					nodes: state.nodes.map((n) => ({
+						...n,
+						label: sanitizeEvidenceText(n.label),
+						detail: n.detail ? sanitizeEvidenceText(n.detail) : undefined,
+						evidenceRequest: n.evidenceRequest ? sanitizeEvidenceText(n.evidenceRequest) : undefined,
+						evidenceResponse: n.evidenceResponse ? runResponseHygieneGate(n.evidenceResponse).sanitized : undefined,
+						sampleProof: n.sampleProof ? sanitizeEvidenceText(n.sampleProof) : undefined,
+					})),
 					edges: state.edges,
 					hypergraph: {
-						hosts: getAllHosts(),
+						hosts: getAllHosts().map((h) => ({
+							...h,
+							compromiseVector: h.compromiseVector ? sanitizeEvidenceText(h.compromiseVector) : undefined,
+						})),
 						sessions: getAllSessions(),
-						credentials: getAllCredentials(),
+						credentials: getAllCredentials().map((c) => ({
+							...c,
+							value: maskSecretValue(c.value),
+						})),
 					},
 					failureCounts: state.failureCounts,
 					auth: state.auth ? { targets: state.auth.targets, source: state.auth.source } : null,

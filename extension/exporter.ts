@@ -12,8 +12,8 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { redactEvidenceRequest } from "./redaction.ts";
-import { runResponseHygieneGate } from "./pii-masker.ts";
+import { maskSecretValue, sanitizeUrl } from "./redaction.ts";
+import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
 import {
 	getState,
 	getAllHosts,
@@ -63,18 +63,18 @@ export interface GroundTruthData {
 
 const clean = (t: string) => t.replace(/[|`]/g, "/").replace(/\s*\n+\s*/g, " ").trim();
 
-function maskSecretValue(value: string): string {
-	return value.length > 8 ? `${value.slice(0, 4)}...${value.slice(-4)}` : "******";
-}
-
 function sanitizeEndpointForExport(ep: EndpointNode): EndpointNode {
 	return {
 		...ep,
-		evidenceRequest: ep.evidenceRequest ? redactEvidenceRequest(ep.evidenceRequest) : undefined,
+		url: sanitizeUrl(ep.url),
+		diffSignature: ep.diffSignature ? sanitizeEvidenceText(ep.diffSignature) : undefined,
+		evidenceRequest: ep.evidenceRequest ? sanitizeEvidenceText(ep.evidenceRequest) : undefined,
 		evidenceResponse: ep.evidenceResponse ? runResponseHygieneGate(ep.evidenceResponse).sanitized : undefined,
 		testHistory: (ep.testHistory || []).map((rec) => ({
 			...rec,
-			requestSnippet: rec.requestSnippet ? redactEvidenceRequest(rec.requestSnippet) : undefined,
+			action: sanitizeEvidenceText(rec.action),
+			diffCharacteristic: rec.diffCharacteristic ? sanitizeEvidenceText(rec.diffCharacteristic) : undefined,
+			requestSnippet: rec.requestSnippet ? sanitizeEvidenceText(rec.requestSnippet) : undefined,
 			responseSnippet: rec.responseSnippet ? runResponseHygieneGate(rec.responseSnippet).sanitized : undefined,
 		})),
 	};
@@ -89,12 +89,21 @@ export function buildGroundTruth(options: { maskSecrets?: boolean } = {}): Groun
 	const findings = state.nodes.filter((n) => n.type === "finding" && n.status === "confirmed");
 	const credentials = getAllCredentials().map((c) => (maskSecrets ? { ...c, value: maskSecretValue(c.value) } : { ...c }));
 	const endpoints = getAllEndpoints().map((ep) => (maskSecrets ? sanitizeEndpointForExport(ep) : ep));
+	const hosts = getAllHosts().map((h) =>
+		maskSecrets && h.compromiseVector ? { ...h, compromiseVector: sanitizeEvidenceText(h.compromiseVector) } : h,
+	);
+	const auth = state.auth && maskSecrets
+		? { ...state.auth, targets: state.auth.targets.map((t) => sanitizeUrl(t)), source: sanitizeEvidenceText(state.auth.source) }
+		: state.auth;
+	const task = state.task
+		? { title: maskSecrets ? sanitizeEvidenceText(state.task.title) : state.task.title, recordedAt: state.task.recordedAt }
+		: undefined;
 
 	return {
 		exportedAt: new Date().toISOString(),
 		mode: state.mode,
-		auth: state.auth,
-		task: state.task ? { title: state.task.title, recordedAt: state.task.recordedAt } : undefined,
+		auth,
+		task,
 		statistics: {
 			totalNodes: state.nodes.length,
 			totalEdges: state.edges.length,
@@ -105,20 +114,20 @@ export function buildGroundTruth(options: { maskSecrets?: boolean } = {}): Groun
 			confirmedFindingsCount: findings.length,
 			failureDirectionsCount: Object.keys(state.failureCounts).length,
 		},
-		hosts: getAllHosts(),
+		hosts,
 		sessions: getAllSessions(),
 		credentials,
 		endpoints,
 		findings: findings.map((f) => ({
 			id: f.id,
-			title: f.label,
+			title: maskSecrets ? sanitizeEvidenceText(f.label) : f.label,
 			confidence: f.confidence,
 			tags: f.tags,
-			detail: f.detail,
-			evidenceRequest: f.evidenceRequest && maskSecrets ? redactEvidenceRequest(f.evidenceRequest) : f.evidenceRequest,
+			detail: f.detail && maskSecrets ? sanitizeEvidenceText(f.detail) : f.detail,
+			evidenceRequest: f.evidenceRequest && maskSecrets ? sanitizeEvidenceText(f.evidenceRequest) : f.evidenceRequest,
 			evidenceResponse: f.evidenceResponse && maskSecrets ? runResponseHygieneGate(f.evidenceResponse).sanitized : f.evidenceResponse,
 			affectedCount: f.affectedCount,
-			sampleProof: f.sampleProof,
+			sampleProof: f.sampleProof && maskSecrets ? sanitizeEvidenceText(f.sampleProof) : f.sampleProof,
 			discoveredAt: f.createdAt,
 		})),
 		failureCounts: state.failureCounts,
@@ -192,8 +201,7 @@ export function exportGroundTruthMarkdown(): { file: string; text: string } {
 		L.push("| 凭据 ID | 账号 | 域 | 类型 | 脱敏凭据实体 | 权限等级 | 来源主机 | 已验证目标 |");
 		L.push("|---|---|---|---|---|---|---|---|");
 		for (const c of data.credentials) {
-			const masked = c.value.length > 8 ? `${c.value.slice(0, 4)}...${c.value.slice(-4)}` : "******";
-			L.push(`| \`${c.id}\` | **${c.account}** | ${c.domain || "LOCAL"} | \`${c.type}\` | \`${masked}\` | **${c.privilegeScope}** | \`${c.originHostId}\` | ${c.validTargets.join(", ") || "-"} |`);
+			L.push(`| \`${c.id}\` | **${c.account}** | ${c.domain || "LOCAL"} | \`${c.type}\` | \`${c.value}\` | **${c.privilegeScope}** | \`${c.originHostId}\` | ${c.validTargets.join(", ") || "-"} |`);
 		}
 		L.push("");
 	}
@@ -275,25 +283,26 @@ export function exportTargetsCsv(): { file: string; text: string; count: number 
 	L.push("EndpointID,Host,Port,Protocol,Method,URL,Params,Status,TestedTimes,FailureStreak,Vulnerabilities,LastTestedAt");
 
 	for (const ep of endpoints) {
+		const safeUrl = sanitizeUrl(ep.url);
 		let host = "unknown";
 		let port = "80";
 		let proto = "http";
 		try {
-			const u = new URL(ep.url);
+			const u = new URL(safeUrl);
 			host = u.hostname;
 			port = u.port || (u.protocol === "https:" ? "443" : "80");
 			proto = u.protocol.replace(":", "");
 		} catch {}
 
 		const paramsStr = (ep.params || []).join(";");
-		const vulnsStr = (ep.vulnerabilities || []).join(";");
+		const vulnsStr = (ep.vulnerabilities || []).map((v) => sanitizeEvidenceText(v)).join(";");
 		L.push([
 			csvCell(ep.id),
 			csvCell(host),
 			csvCell(port),
 			csvCell(proto),
 			csvCell(ep.method),
-			csvCell(ep.url),
+			csvCell(safeUrl),
 			csvCell(paramsStr),
 			csvCell(ep.status),
 			String(ep.testedTimes ?? 0),

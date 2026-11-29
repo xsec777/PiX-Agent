@@ -1,27 +1,35 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import registerPix from "../extension/index.ts";
-import { recordEndpoint, updateEndpointStatus, recordCredential, recordPivotSession, getAllEndpoints } from "../extension/state.ts";
+import { recordEndpoint, updateEndpointStatus, recordCredential, recordPivotSession, getAllEndpoints, persist } from "../extension/state.ts";
 import { sniffAndHydrate } from "../extension/sniffer.ts";
-import { buildGroundTruth } from "../extension/exporter.ts";
+import { buildGroundTruth, exportTargetsCsv } from "../extension/exporter.ts";
 import { flushLiveMatrix } from "../extension/live-matrix.ts";
 import { currentDelayMs } from "../extension/pacing.ts";
 import { globalAdaptiveThrottler } from "../extension/throttler.ts";
 import { globalWorkerPool } from "../extension/worker-pool.ts";
-import { executeDifferentialProbe } from "../extension/verifier.ts";
+import { evaluateDifferential, executeDifferentialProbe } from "../extension/verifier.ts";
 import { renderReport } from "../extension/report.ts";
 import { ensureProxychainsConfig, cleanupPivotConfigs } from "../extension/pivot-router.ts";
+import { saveArtifact } from "../extension/artifacts.ts";
+import { runRequestRedactionGate } from "../extension/redaction.ts";
 
 // 1. Modular extension registration contract
 const hooks: string[] = [];
 const commands: string[] = [];
 const tools: string[] = [];
+const toolMap = new Map<string, (id: string, params: any) => Promise<any>>();
+const appendedEntries: Array<{ type: string; data: any }> = [];
 registerPix({
 	on(name: string) { hooks.push(name); },
 	registerCommand(name: string) { commands.push(name); },
-	registerTool(def: { name: string }) { tools.push(def.name); },
+	registerTool(def: { name: string; execute: (id: string, params: any) => Promise<any> }) {
+		tools.push(def.name);
+		toolMap.set(def.name, def.execute);
+	},
+	appendEntry(type: string, data: any) { appendedEntries.push({ type, data }); },
 } as any);
 assert.equal(hooks.length, 7);
 assert.deepEqual(commands, ["mode", "auth", "task", "pix", "toolbox", "facts", "matrix", "ledger", "report", "cleanup"]);
@@ -120,5 +128,64 @@ assert.equal(existsSync(confPath), true);
 const cleanSummary = await cleanupPivotConfigs();
 assert.ok(cleanSummary.cleanedCount >= 1 && cleanSummary.failedCount === 0);
 assert.equal(existsSync(confPath), false);
+
+// 9. End-to-end hygiene across get_state, pix-state.json, exporter/CSV, report, verifier & artifacts
+const fakeJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sigValue123456";
+const redRes = runRequestRedactionGate(`GET https://alice:passWord9@example.test/p HTTP/1.1\r\nProxy-Authorization: Basic secret123\r\n\r\ntoken=${fakeJwt}`);
+assert.doesNotMatch(redRes.redacted, /passWord9|secret123|sigValue123456/);
+assert.equal(runRequestRedactionGate(redRes.redacted).modified, false);
+
+const secretUrlEp = recordEndpoint({ url: "https://bob:urlSecret99@example.test/api?token=urlToken99", method: "GET" });
+updateEndpointStatus(secretUrlEp.id, "confirmed", { vuln: "ExposedToken" });
+await toolMap.get("record_fact")!("t-rf", {
+	type: "finding",
+	label: "Leaked finding",
+	detail: `Found token=${fakeJwt} phone 13812345678`,
+	sampleProof: "13912345678",
+});
+const stateToolOut = await toolMap.get("get_state")!("t-gs", {});
+const stateJson = stateToolOut.content[0].text;
+assert.doesNotMatch(stateJson, /SuperSecretPass123!|sigValue123456|13812345678|13912345678/);
+assert.ok(appendedEntries.length > 0);
+assert.doesNotMatch(JSON.stringify(appendedEntries), /SuperSecretPass123!|urlSecret99|urlToken99|sigValue123456|13812345678|13912345678/);
+
+const diskStatePath = join(process.cwd(), "pix-state.json");
+persist({ appendEntry() {} } as any);
+try {
+	assert.doesNotMatch(readFileSync(diskStatePath, "utf8"), /SuperSecretPass123!|urlSecret99|urlToken99|sigValue123456/);
+} finally {
+	if (existsSync(diskStatePath)) unlinkSync(diskStatePath);
+}
+
+assert.doesNotMatch(JSON.stringify(buildGroundTruth()), /urlSecret99|urlToken99|sigValue123456|13812345678|13912345678/);
+assert.doesNotMatch(renderReport(), /sigValue123456|13812345678/);
+const snap2 = flushLiveMatrix("hygiene_url_check");
+try {
+	assert.doesNotMatch(JSON.stringify(snap2), /urlSecret99|urlToken99/);
+} finally {
+	if (existsSync(livePath)) unlinkSync(livePath);
+}
+
+const csvRes = exportTargetsCsv();
+try {
+	assert.doesNotMatch(csvRes.text, /urlSecret99|urlToken99/);
+} finally {
+	if (existsSync(csvRes.file)) unlinkSync(csvRes.file);
+}
+
+const diffV = evaluateDifferential(
+	{ targetUrl: "https://bob:urlSecret99@example.test/v?token=urlToken99", vulnType: "sqli_boolean", truePayload: "' OR 1=1" },
+	{ status: 500, body: `You have an error in your SQL syntax ${fakeJwt} 13812345678`, timeMs: 10 },
+);
+assert.doesNotMatch(JSON.stringify(diffV), /urlSecret99|urlToken99|sigValue123456|13812345678/);
+
+const artRes = saveArtifact("bash", "curl -H 'Authorization: Bearer secretCmdTok999999999' https://example.test", `${fakeJwt} 13812345678 ${"x".repeat(2200)}`);
+const artFile = join(process.cwd(), artRes.artifactPath);
+try {
+	assert.doesNotMatch(readFileSync(artFile, "utf8"), /secretCmdTok999999999|sigValue123456|13812345678/);
+	assert.doesNotMatch(artRes.summaryText, /sigValue123456|13812345678/);
+} finally {
+	if (existsSync(artFile)) unlinkSync(artFile);
+}
 
 console.log("Engineering hardening checks passed (modular split, hygiene gate, matrix swarm, pacing, active verifier, cleanup).");

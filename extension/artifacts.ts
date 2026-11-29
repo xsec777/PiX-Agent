@@ -13,6 +13,8 @@
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { redactEvidenceRequest } from "./redaction.ts";
+import { sanitizeEvidenceText } from "./pii-masker.ts";
 
 export const ARTIFACT_THRESHOLD = 2048; // 2KB 阈值
 
@@ -60,14 +62,16 @@ export function saveArtifact(toolName: string, command: string, rawText: string)
 	const fullPath = join(dir, fileName);
 	const relPath = `.pix/artifacts/${fileName}`;
 
-	const lines = rawText.split("\n");
-	const header = `=== PiX ARTIFACT: ${fileName} ===\nTool: ${toolName}\nCommand: ${command}\nSavedAt: ${new Date().toISOString()}\nTotalBytes: ${rawText.length}\nTotalLines: ${lines.length}\n========================================\n\n`;
+	const safeCommand = redactEvidenceRequest(command);
+	const safeText = sanitizeEvidenceText(rawText);
+	const lines = safeText.split("\n");
+	const header = `=== PiX ARTIFACT: ${fileName} ===\nTool: ${toolName}\nCommand: ${safeCommand}\nSavedAt: ${new Date().toISOString()}\nTotalBytes: ${safeText.length}\nTotalLines: ${lines.length}\n========================================\n\n`;
 
 	try {
-		writeFileSync(fullPath, header + rawText, "utf8");
+		writeFileSync(fullPath, header + safeText, "utf8");
 	} catch {}
 
-	const sizeKb = (rawText.length / 1024).toFixed(1);
+	const sizeKb = (safeText.length / 1024).toFixed(1);
 	const headLine = lines.slice(0, 3).map((l) => l.trim()).filter(Boolean).join(" | ").slice(0, 120);
 	const tailLine = lines.slice(-2).map((l) => l.trim()).filter(Boolean).join(" | ").slice(0, 100);
 

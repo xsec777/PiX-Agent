@@ -14,6 +14,8 @@ import {
 	getPendingEndpointsQueue,
 	type EndpointNode,
 } from "./state.ts";
+import { sanitizeUrl } from "./redaction.ts";
+import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
 
 // ANSI 颜色代码定义 (跨平台终端兼容)
 const ANSI = {
@@ -124,14 +126,14 @@ export function renderMatrixView(): string {
 			L.push(`${ANSI.dim}├──────┼──────┼───────────────────────────────┼────────────┼─────────────┤${ANSI.reset}`);
 
 			for (const ep of eps) {
-				let path = ep.url;
+				let path = sanitizeUrl(ep.url);
 				try {
-					const u = new URL(ep.url);
+					const u = new URL(path);
 					path = u.pathname + u.search;
 				} catch {}
 				if (path.length > 29) path = path.slice(0, 26) + "...";
 
-				const vuln = (ep.vulnerabilities && ep.vulnerabilities[0]) || (ep.status === "rejected" ? "已充分证伪" : "-");
+				const vuln = sanitizeEvidenceText((ep.vulnerabilities && ep.vulnerabilities[0]) || (ep.status === "rejected" ? "已充分证伪" : "-"));
 				const vulnStr = vuln.length > 11 ? vuln.slice(0, 9) + ".." : vuln;
 
 				L.push(
@@ -149,7 +151,7 @@ export function renderMatrixView(): string {
 		L.push(`  ${ANSI.green}✓ 全量端点已 100% 闭环测试完成！无待测项。${ANSI.reset}`);
 	} else {
 		queue.forEach((q, i) => {
-			L.push(`  ${i + 1}. [${q.id}] ${formatMethod(q.method)} ${q.url} ${formatStatusBadge(q.status)} (已测 ${q.testedTimes} 次)`);
+			L.push(`  ${i + 1}. [${q.id}] ${formatMethod(q.method)} ${sanitizeUrl(q.url)} ${formatStatusBadge(q.status)} (已测 ${q.testedTimes} 次)`);
 		});
 		L.push(`${ANSI.dim}提示: 执行 /matrix <ep_id> 可深入下钻单个接口的测试报文与响应差分。${ANSI.reset}`);
 	}
@@ -168,33 +170,33 @@ export function renderEndpointDetail(idOrUrl: string): string {
 
 	const L: string[] = [];
 	L.push("");
-	L.push(`${ANSI.bold}🔎 端点详情下钻: [${ep.id}] ${ep.url}${ANSI.reset}`);
+	L.push(`${ANSI.bold}🔎 端点详情下钻: [${ep.id}] ${sanitizeUrl(ep.url)}${ANSI.reset}`);
 	L.push(`${ANSI.dim}──────────────────────────────────────────────────────────────────${ANSI.reset}`);
 	L.push(`HTTP 方法: ${formatMethod(ep.method)}`);
 	L.push(`状态流转: ${formatStatusBadge(ep.status)} (已测试: ${ep.testedTimes} 次 | 连续失败: ${ep.failureStreak || 0} 次)`);
 	L.push(`参数列表: ${(ep.params || []).join(", ") || "无"}`);
 	if (ep.vulnerabilities?.length) {
-		L.push(`${ANSI.red}确认漏洞: ${ep.vulnerabilities.join("、")}${ANSI.reset}`);
+		L.push(`${ANSI.red}确认漏洞: ${ep.vulnerabilities.map((v) => sanitizeEvidenceText(v)).join("、")}${ANSI.reset}`);
 	}
 
 	if (ep.evidenceRequest) {
 		L.push(`\n${ANSI.bold}实证请求报文 (Raw HTTP Request):${ANSI.reset}`);
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
-		L.push(ep.evidenceRequest.trim());
+		L.push(sanitizeEvidenceText(ep.evidenceRequest).trim());
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
 	}
 
 	if (ep.evidenceResponse) {
 		L.push(`\n${ANSI.bold}关键响应差分证据 (Response Snippet):${ANSI.reset}`);
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
-		L.push(ep.evidenceResponse.trim());
+		L.push(runResponseHygieneGate(ep.evidenceResponse).sanitized.trim());
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
 	}
 
 	if (ep.testHistory?.length) {
 		L.push(`\n${ANSI.bold}测试生命周期流转履历 (${ep.testHistory.length} 次动作):${ANSI.reset}`);
 		ep.testHistory.forEach((h, idx) => {
-			L.push(`  ${idx + 1}. [${h.timestamp.slice(11, 19)}] ${formatStatusBadge(h.status)} - ${h.action}`);
+			L.push(`  ${idx + 1}. [${h.timestamp.slice(11, 19)}] ${formatStatusBadge(h.status)} - ${sanitizeEvidenceText(h.action)}`);
 		});
 	}
 	L.push("");

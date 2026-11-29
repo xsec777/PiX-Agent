@@ -12,8 +12,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { redactEvidenceRequest } from "./redaction.ts";
-import { runResponseHygieneGate } from "./pii-masker.ts";
+import { maskSecretValue, redactEvidenceRequest, sanitizeUrl } from "./redaction.ts";
+import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
 
 const STATE_TYPE = "pix-state";
 /** 旧版（pentest-state）的 customType，仅用于旧会话读回迁移 */
@@ -249,9 +249,10 @@ export function pushResult(ok: boolean): void {
 /** 写入会话（append-only；Pi 保证落盘）+
  *  双写 cwd/pix-state.json（原子写）——跨会话知识继承（超时重跑/次日续做不再从零） */
 export function persist(pi: ExtensionAPI): void {
-	pi.appendEntry(STATE_TYPE, state);
+	const safeSnapshot = sanitizeSnapshotState(state);
+	pi.appendEntry(STATE_TYPE, safeSnapshot);
 	try {
-		writeStateSnapshot();
+		writeStateSnapshot(safeSnapshot);
 	} catch {
 		// cwd 存档失败静默（会话内持久化仍可用）
 	}
@@ -268,12 +269,62 @@ interface CwdSnapshot {
 	state: PixState;
 }
 
-function writeStateSnapshot(): void {
+function sanitizeSnapshotState(s: PixState): PixState {
+	return {
+		...s,
+		auth: s.auth
+			? {
+					...s.auth,
+					targets: s.auth.targets.map((t) => sanitizeUrl(t)),
+					source: sanitizeEvidenceText(s.auth.source),
+			  }
+			: undefined,
+		task: s.task
+			? {
+					...s.task,
+					title: sanitizeEvidenceText(s.task.title),
+					content: sanitizeEvidenceText(s.task.content),
+			  }
+			: undefined,
+		nodes: s.nodes.map((n) => ({
+			...n,
+			label: sanitizeEvidenceText(n.label),
+			detail: n.detail ? sanitizeEvidenceText(n.detail) : undefined,
+			evidenceRequest: n.evidenceRequest ? sanitizeEvidenceText(n.evidenceRequest) : undefined,
+			evidenceResponse: n.evidenceResponse ? runResponseHygieneGate(n.evidenceResponse).sanitized : undefined,
+			sampleProof: n.sampleProof ? sanitizeEvidenceText(n.sampleProof) : undefined,
+		})),
+		hosts: (s.hosts ?? []).map((h) => ({
+			...h,
+			compromiseVector: h.compromiseVector ? sanitizeEvidenceText(h.compromiseVector) : undefined,
+		})),
+		credentials: (s.credentials ?? []).map((c) => ({
+			...c,
+			value: maskSecretValue(c.value),
+		})),
+		endpoints: (s.endpoints ?? []).map((ep) => ({
+			...ep,
+			url: sanitizeUrl(ep.url),
+			diffSignature: ep.diffSignature ? sanitizeEvidenceText(ep.diffSignature) : undefined,
+			evidenceRequest: ep.evidenceRequest ? sanitizeEvidenceText(ep.evidenceRequest) : undefined,
+			evidenceResponse: ep.evidenceResponse ? runResponseHygieneGate(ep.evidenceResponse).sanitized : undefined,
+			testHistory: (ep.testHistory || []).map((rec) => ({
+				...rec,
+				action: sanitizeEvidenceText(rec.action),
+				requestSnippet: rec.requestSnippet ? sanitizeEvidenceText(rec.requestSnippet) : undefined,
+				responseSnippet: rec.responseSnippet ? runResponseHygieneGate(rec.responseSnippet).sanitized : undefined,
+				diffCharacteristic: rec.diffCharacteristic ? sanitizeEvidenceText(rec.diffCharacteristic) : undefined,
+			})),
+		})),
+	};
+}
+
+function writeStateSnapshot(safeState: PixState = sanitizeSnapshotState(state)): void {
 	try {
 		const cwd = process.cwd();
 		const file = join(cwd, "pix-state.json");
 		const tmp = join(cwd, `pix-state.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
-		writeFileSync(tmp, JSON.stringify({ savedAt: new Date().toISOString(), state }, null, 2), "utf8");
+		writeFileSync(tmp, JSON.stringify({ savedAt: new Date().toISOString(), state: safeState }, null, 2), "utf8");
 		renameSync(tmp, file);
 	} catch {
 		// cwd 存档容错
@@ -444,7 +495,7 @@ export function updateNodeStatus(
 	const node = state.nodes.find((n) => n.id === id);
 	if (!node) return undefined;
 	node.status = status;
-	if (note) node.detail = `${node.detail ? node.detail + "\n" : ""}[${status}] ${note}`;
+	if (note) node.detail = `${node.detail ? node.detail + "\n" : ""}[${status}] ${sanitizeEvidenceText(note)}`;
 	if (node.type === "hypothesis" && status === "confirmed") pushResult(true);
 	// 发现坐实是最强成功信号，同样计入节奏窗口
 	if (node.type === "finding" && status === "confirmed") pushResult(true);
@@ -829,6 +880,7 @@ export function recordEndpoint(params: {
 		const opts: UpdateEndpointOptions = typeof options === "string" ? { vuln: options } : options || {};
 		const cleanReq = opts.evidenceRequest ? redactEvidenceRequest(opts.evidenceRequest) : undefined;
 		const cleanResp = opts.evidenceResponse ? runResponseHygieneGate(opts.evidenceResponse).sanitized : undefined;
+		const cleanDiff = opts.diffSignature ? sanitizeEvidenceText(opts.diffSignature) : undefined;
 
 		ep.status = status;
 		ep.testedTimes = (ep.testedTimes || 0) + 1;
@@ -840,7 +892,7 @@ export function recordEndpoint(params: {
 		}
 		if (cleanReq) ep.evidenceRequest = cleanReq;
 		if (cleanResp) ep.evidenceResponse = cleanResp;
-		if (opts.diffSignature) ep.diffSignature = opts.diffSignature;
+		if (cleanDiff) ep.diffSignature = cleanDiff;
 
 		if (status === "confirmed") {
 			ep.failureStreak = 0;

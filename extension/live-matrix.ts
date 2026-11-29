@@ -22,8 +22,8 @@ import {
 import { globalWorkerPool, type WorkerSlot } from "./worker-pool.ts";
 import { globalHostMutex, type HostLock } from "./concurrency.ts";
 import { globalAdaptiveThrottler, type ThrottleReport } from "./throttler.ts";
-import { redactEvidenceRequest } from "./redaction.ts";
-import { runResponseHygieneGate } from "./pii-masker.ts";
+import { sanitizeUrl } from "./redaction.ts";
+import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
 
 export interface SwarmTelemetrySnapshot {
 	maxConcurrency: number;
@@ -51,8 +51,17 @@ let pendingSource = "initial";
 function sanitizeEndpointSnapshot(ep: EndpointNode): EndpointNode {
 	return {
 		...ep,
-		evidenceRequest: ep.evidenceRequest ? redactEvidenceRequest(ep.evidenceRequest) : undefined,
+		url: sanitizeUrl(ep.url),
+		diffSignature: ep.diffSignature ? sanitizeEvidenceText(ep.diffSignature) : undefined,
+		evidenceRequest: ep.evidenceRequest ? sanitizeEvidenceText(ep.evidenceRequest) : undefined,
 		evidenceResponse: ep.evidenceResponse ? runResponseHygieneGate(ep.evidenceResponse).sanitized : undefined,
+		testHistory: (ep.testHistory || []).map((rec) => ({
+			...rec,
+			action: sanitizeEvidenceText(rec.action),
+			diffCharacteristic: rec.diffCharacteristic ? sanitizeEvidenceText(rec.diffCharacteristic) : undefined,
+			requestSnippet: rec.requestSnippet ? sanitizeEvidenceText(rec.requestSnippet) : undefined,
+			responseSnippet: rec.responseSnippet ? runResponseHygieneGate(rec.responseSnippet).sanitized : undefined,
+		})),
 	};
 }
 
@@ -76,7 +85,10 @@ function buildLiveMatrixSnapshot(source: string): LiveMatrixSnapshot {
 			throttle: globalAdaptiveThrottler.getReport(),
 		},
 		currentFocus,
-		hosts: getAllHosts(),
+		hosts: getAllHosts().map((h) => ({
+			...h,
+			compromiseVector: h.compromiseVector ? sanitizeEvidenceText(h.compromiseVector) : undefined,
+		})),
 		endpoints: getAllEndpoints().map(sanitizeEndpointSnapshot),
 	};
 }

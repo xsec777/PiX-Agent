@@ -1,4 +1,5 @@
 /** Rule-based response evidence minimization for WorkerResult reconciliation (ADR 0006). */
+import { redactEvidenceRequest } from "./redaction.ts";
 
 export interface HygieneResponseResult {
 	readonly original: string;
@@ -91,12 +92,18 @@ export function truncateEvidenceResponse(
 	return { truncatedText: rawResponse, truncated: false };
 }
 
+/** 统一文本清洗助手：串联凭据/请求头洗脱与常见 PII 遮罩。 */
+export function sanitizeEvidenceText(text: string): string {
+	return maskPII(redactEvidenceRequest(text)).maskedText;
+}
+
 /** original contains sensitive input and must not be stored or exported. */
 export function runResponseHygieneGate(rawResponse: string): HygieneResponseResult {
 	const truncation = truncateEvidenceResponse(rawResponse);
 	const { headers, body } = splitResponse(truncation.truncatedText);
 	const cleanHeaders = headers.replace(/^(Set-Cookie2?:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/gim, "$1[REDACTED_COOKIE]");
-	const masking = maskPII(cleanHeaders + body);
+	const redacted = redactEvidenceRequest(cleanHeaders + body);
+	const masking = maskPII(redacted);
 	return {
 		original: rawResponse,
 		sanitized: masking.maskedText,
