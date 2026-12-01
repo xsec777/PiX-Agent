@@ -29,6 +29,7 @@ pix-snapshots/
 pix-live-matrix.json
 pix-live-matrix.*.tmp
 .pix/artifacts/
+extension/.cache/
 
 # 构建与二进制
 app/node_modules/

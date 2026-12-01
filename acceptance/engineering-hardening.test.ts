@@ -211,6 +211,8 @@ const psWrapped = wrapCommandWithPivot("python certipy.py find -dc-ip 10.97.0.5"
 assert.ok(psWrapped.command.startsWith('$env:ALL_PROXY="socks5://127.0.0.1:19997"; '));
 const bashWrapped = wrapCommandWithPivot("python certipy.py find -dc-ip 10.97.0.5", "10.97.0.5", "bash");
 assert.ok(bashWrapped.command.startsWith('ALL_PROXY="socks5://127.0.0.1:19997" '));
+const cleanupAfterPivot = await cleanupPivotConfigs();
+assert.ok(cleanupAfterPivot.failedCount === 0);
 
 const origCwd = process.cwd();
 const blockedDir = mkdtempSync(join(tmpdir(), "pix-art-ro-"));

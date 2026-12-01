@@ -11,7 +11,7 @@
  * 2. 导出 wrapCommandWithPivot 供 index.ts / CLI 执行器调用。
  */
 
-import { writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findRouteForIp, getAllSessions, type PivotSessionNode } from "./state.ts";
@@ -130,9 +130,18 @@ tcp_connect_time_out 8000
 [ProxyList]
 ${proxyLines}
 `;
-	writeFileSync(confPath, confContent, "utf8");
+	let unchanged = false;
+	if (existsSync(confPath)) {
+		try {
+			unchanged = readFileSync(confPath, "utf8") === confContent;
+		} catch {}
+	}
+	if (!unchanged) {
+		writeFileSync(confPath, confContent, "utf8");
+	}
 	const reg = getPivotCleanupRegistry();
-	if (!reg.getPendingItems().some((i) => i.target.endsWith(fileName))) {
+	const pending = reg.getPendingItems().some((i) => i.target.endsWith(fileName));
+	if (!pending || !unchanged) {
 		reg.registerFile(fileName, "PiX proxychains 路由配置", "temp_config");
 	}
 	return confPath;
@@ -192,9 +201,9 @@ export function wrapCommandWithPivot(
 		return { command, viaPivot: route, strategy: "proxychains", hopsCount };
 	}
 
-	// 3. 兜底包裹链式 proxychains4.exe
-	const confPath = hopsCount > 1 ? ensureMultiHopProxychainsConfig(activeSessions) : ensureProxychainsConfig(route);
+	// 3. 兜底包裹链式 proxychains4.exe（仅在可执行文件就绪时生成配置文件）
 	if (existsSync(PROXYCHAINS_EXE)) {
+		const confPath = hopsCount > 1 ? ensureMultiHopProxychainsConfig(activeSessions) : ensureProxychainsConfig(route);
 		const prefix = shellType === "powershell" ? "& " : "";
 		const wrapped = `${prefix}"${PROXYCHAINS_EXE}" -q -f "${confPath}" ${command}`;
 		return { command: wrapped, viaPivot: route, strategy: "proxychains", hopsCount };
