@@ -49,7 +49,7 @@ const FILES = collectExtensionFiles(EXT_SRC);
 /** 路径配置链（改良8）：install 时把实际仓库 tools 根写入 pix-config.json，跨机分发零手工 */
 function writePixConfig() {
 	const cfg = {
-		toolsRoot: join(ROOT, "tools").replace(/\\/g, "\\\\"),
+		toolsRoot: join(ROOT, "tools"),
 		py310: process.env.PIX_PY310 ?? "python3",
 	};
 	writeFileSync(join(EXT_DST, "pix-config.json"), JSON.stringify(cfg, null, 2), "utf8");
@@ -86,11 +86,27 @@ function typecheckExt() {
 	}
 }
 
+function pruneStaleExtFiles() {
+	const keep = new Set(FILES.map((f) => f.replace(/\\/g, "/")));
+	const existing = collectExtensionFiles(EXT_DST);
+	for (const rel of existing) {
+		const norm = rel.replace(/\\/g, "/");
+		if (norm === "pix-config.json") continue;
+		if (!keep.has(norm)) {
+			try {
+				rmSync(join(EXT_DST, rel), { force: true });
+				console.log(`- 清理过期扩展文件: ${norm}`);
+			} catch {}
+		}
+	}
+}
+
 function installExt() {
 	if (!process.argv.includes("--skip-typecheck")) {
 		typecheckExt();
 	}
 	mkdirSync(EXT_DST, { recursive: true });
+	pruneStaleExtFiles();
 	for (const f of FILES) {
 		const src = join(EXT_SRC, f);
 		if (!existsSync(src)) throw new Error(`源文件缺失: ${src}`);
@@ -168,16 +184,21 @@ function restartPiweb() {
 	}
 }
 
-const arg = process.argv[2] ?? "";
-if (arg === "--status") status();
-else if (arg === "--no-patch") installExt();
-else if (arg === "--restart-piweb") {
+const cliFlags = new Set(process.argv.slice(2));
+const knownFlags = new Set(["--status", "--no-patch", "--restart-piweb", "--skip-typecheck"]);
+const unknownFlags = [...cliFlags].filter((f) => !knownFlags.has(f));
+
+if (unknownFlags.length > 0) {
+	console.error(`用法: node scripts/install.mjs [--no-patch | --status | --restart-piweb | --skip-typecheck] (未知参数: ${unknownFlags.join(", ")})`);
+	process.exitCode = 1;
+} else if (cliFlags.has("--status")) {
+	status();
+} else if (cliFlags.has("--no-patch")) {
+	installExt();
+} else if (cliFlags.has("--restart-piweb")) {
 	installExt();
 	patchWeb(); // 含 --restart-piweb 分支
-} else if (arg === "") {
+} else {
 	installExt();
 	patchWeb();
-} else {
-	console.error("用法: node scripts/install.mjs [--no-patch | --status]");
-	process.exitCode = 1;
 }

@@ -56,10 +56,8 @@ export function saveArtifact(toolName: string, command: string, rawText: string)
 		};
 	}
 
-	const dir = ensureArtifactsDir();
 	const hash = createHash("sha256").update(rawText).digest("hex").slice(0, 10);
 	const fileName = `art_${hash}.log`;
-	const fullPath = join(dir, fileName);
 	const relPath = `.pix/artifacts/${fileName}`;
 
 	const safeCommand = redactEvidenceRequest(command);
@@ -68,8 +66,20 @@ export function saveArtifact(toolName: string, command: string, rawText: string)
 	const header = `=== PiX ARTIFACT: ${fileName} ===\nTool: ${toolName}\nCommand: ${safeCommand}\nSavedAt: ${new Date().toISOString()}\nTotalBytes: ${safeText.length}\nTotalLines: ${lines.length}\n========================================\n\n`;
 
 	try {
+		const dir = ensureArtifactsDir();
+		const fullPath = join(dir, fileName);
 		writeFileSync(fullPath, header + safeText, "utf8");
-	} catch {}
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		console.warn(`[PiX artifacts] 写入 ${relPath} 失败，保留已脱敏输出: ${msg}`);
+		return {
+			isSaved: false,
+			artifactPath: "",
+			hash,
+			summaryText: safeText,
+			originalSize: rawText.length,
+		};
+	}
 
 	const sizeKb = (safeText.length / 1024).toFixed(1);
 	const headLine = lines.slice(0, 3).map((l) => l.trim()).filter(Boolean).join(" | ").slice(0, 120);

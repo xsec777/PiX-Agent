@@ -1,6 +1,6 @@
-fix(hygiene): 加固全链路脱敏、凭据隔离与落盘卫生防线
+fix(robustness): 加固扩展状态机、主动探针与运维脚本容错边界 (v3.8.1)
 
-- 扩展 redaction.ts 与 pii-masker.ts 规则边界（Proxy-Authorization、行内 CLI 鉴权头、Set-Cookie 片段、URL user:pass@、表单参数及常见 JWT/云 AK 前缀），统一提供 sanitizeUrl、maskSecretValue 与 sanitizeEvidenceText 并保持二次幂等。
-- 在 state.ts 的 persist() 会话日志与 pix-state.json 磁盘快照、以及 graph-tools.ts 的 get_state/record_fact/record_capability 强制脱敏凭据与敏感正文，消除明文凭据外泄风险。
-- 在 exporter.ts（含 exportTargetsCsv）、report.ts、live-matrix.ts、matrix-view.ts、verifier.ts 与 artifacts.ts 补齐 URL/响应切片/命令行产物全链路清洗。
-- 在 acceptance/engineering-hardening.test.ts 补充端到端脱敏与落盘防线回归断言。
+- 加固 extension 核心路径：verifier.ts 新增协议校验、256KB 流式响应截断与异常脱敏降级，artifacts.ts 写盘失败保留已脱敏正文，pivot-router.ts 与 tool-pipeline.ts 支持 PowerShell/Bash 代理注入分轨。
+- 修复 state.ts 与 live-matrix.ts 临时文件清理及同毫秒凭据防碰撞覆盖（保留全链路脱敏与隔离规则），提升 session.ts 画板快照命名精度。
+- 加固 app/main.js 与 scripts/（matrix-server、models-sync、install、stop-pix、launcher.rs）的进程句柄释放、异常拦截、参数校验及端口探测健壮性。
+- 在 acceptance/engineering-hardening.test.ts 补充 P1/P2 健壮性与异常脱敏降级离线断言。

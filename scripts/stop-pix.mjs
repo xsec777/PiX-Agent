@@ -25,7 +25,7 @@ try {
 // 2. 查找命令行含 pi-web、models-sync 或 matrix-server 的守护进程
 try {
   const cmdOut = execSync(
-    `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -ne 'powershell.exe' -and $_.Name -ne 'pwsh.exe' -and $_.CommandLine -notmatch 'stop-pix' -and ($_.CommandLine -match 'pi-web\\.js|models-sync\\.mjs|matrix-server\\.mjs' -or $_.CommandLine -match 'next start') } | ForEach-Object { $_.ProcessId }"`,
+    `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -ne 'powershell.exe' -and $_.Name -ne 'pwsh.exe' -and $_.CommandLine -notmatch 'stop-pix' -and ($_.CommandLine -match 'pi-web\\.js|models-sync\\.mjs|matrix-server\\.mjs|@agegr[\\\\/]pi-web') } | ForEach-Object { $_.ProcessId }"`,
     { encoding: "utf8" }
   );
   for (const p of cmdOut.split(/\s+/)) {

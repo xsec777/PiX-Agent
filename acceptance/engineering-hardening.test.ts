@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import registerPix from "../extension/index.ts";
-import { recordEndpoint, updateEndpointStatus, recordCredential, recordPivotSession, getAllEndpoints, persist } from "../extension/state.ts";
+import { recordEndpoint, updateEndpointStatus, recordCredential, getAllCredentials, recordPivotSession, getAllEndpoints, persist } from "../extension/state.ts";
 import { sniffAndHydrate } from "../extension/sniffer.ts";
 import { buildGroundTruth, exportTargetsCsv } from "../extension/exporter.ts";
 import { flushLiveMatrix } from "../extension/live-matrix.ts";
@@ -12,7 +13,7 @@ import { globalAdaptiveThrottler } from "../extension/throttler.ts";
 import { globalWorkerPool } from "../extension/worker-pool.ts";
 import { evaluateDifferential, executeDifferentialProbe } from "../extension/verifier.ts";
 import { renderReport } from "../extension/report.ts";
-import { ensureProxychainsConfig, cleanupPivotConfigs } from "../extension/pivot-router.ts";
+import { ensureProxychainsConfig, cleanupPivotConfigs, wrapCommandWithPivot } from "../extension/pivot-router.ts";
 import { saveArtifact } from "../extension/artifacts.ts";
 import { runRequestRedactionGate } from "../extension/redaction.ts";
 
@@ -188,4 +189,49 @@ try {
 	if (existsSync(artFile)) unlinkSync(artFile);
 }
 
-console.log("Engineering hardening checks passed (modular split, hygiene gate, matrix swarm, pacing, active verifier, cleanup).");
+// 10. Runtime robustness & resilience regressions (verifier error sanitization, artifact fail-safe, PowerShell pivot syntax, same-ms credential non-collision)
+const invalidProtoVerdict = await executeDifferentialProbe({
+	targetUrl: "ftp://alice:urlPass77@invalid.test/path?token=tok777",
+	method: "GET",
+	vulnType: "generic",
+	truePayload: "1",
+});
+assert.equal(invalidProtoVerdict.verdict, "inconclusive");
+assert.equal(invalidProtoVerdict.diffSignature, "ProbeError");
+assert.doesNotMatch(invalidProtoVerdict.summary, /urlPass77|tok777/);
+
+const sessPs = recordPivotSession({
+	sourceHostId: "host_dmz",
+	tunnelType: "socks5",
+	localListenPort: 19997,
+	egressSubnets: ["10.97.0.0/24"],
+});
+assert.equal(sessPs.localListenPort, 19997);
+const psWrapped = wrapCommandWithPivot("python certipy.py find -dc-ip 10.97.0.5", "10.97.0.5", "powershell");
+assert.ok(psWrapped.command.startsWith('$env:ALL_PROXY="socks5://127.0.0.1:19997"; '));
+const bashWrapped = wrapCommandWithPivot("python certipy.py find -dc-ip 10.97.0.5", "10.97.0.5", "bash");
+assert.ok(bashWrapped.command.startsWith('ALL_PROXY="socks5://127.0.0.1:19997" '));
+
+const origCwd = process.cwd();
+const blockedDir = mkdtempSync(join(tmpdir(), "pix-art-ro-"));
+try {
+	writeFileSync(join(blockedDir, ".pix"), "lock", "utf8");
+	process.chdir(blockedDir);
+	const rawArt = `Authorization: Bearer secretLeak987654321 13812345678 ${"A".repeat(2400)}`;
+	const artFail = saveArtifact("bash", "cat dump.txt", rawArt);
+	assert.equal(artFail.isSaved, false);
+	assert.doesNotMatch(artFail.summaryText, /secretLeak987654321|13812345678/);
+} finally {
+	process.chdir(origCwd);
+	rmSync(blockedDir, { recursive: true, force: true });
+}
+
+const credBefore = getAllCredentials().length;
+const credLocal = recordCredential({ account: "admin", domain: "LOCAL", type: "ntlm_hash", value: "aad3:111", originHostId: "h1" });
+const credCorp = recordCredential({ account: "admin", domain: "CORP", type: "ntlm_hash", value: "aad3:222", originHostId: "h2" });
+const credLocalDup = recordCredential({ account: "admin", domain: "LOCAL", type: "ntlm_hash", value: "aad3:111", originHostId: "h1" });
+assert.notEqual(credLocal.id, credCorp.id);
+assert.equal(credLocal.id, credLocalDup.id);
+assert.equal(getAllCredentials().length, credBefore + 2);
+
+console.log("Engineering hardening checks passed (modular split, hygiene gate, matrix swarm, pacing, active verifier, cleanup, P1/P2 robustness).");

@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.8.1（2026-12-01）— 运行时健壮性加固与运维脚本异常防呆
+
+- 扩展核心稳定性加固：
+  - `verifier.ts` 增加 HTTP/HTTPS URL 校验、256 KB 响应体流式上限与 POST 默认 `Content-Type` 自动补全；`executeDifferentialProbe()` 捕获网络与协议异常，经 `sanitizeVerdict()` 脱敏后安全降级返回 `inconclusive`（`ProbeError`）。
+  - `artifacts.ts` 将目录创建纳入 `try/catch`，写盘失败时输出告警并保留已脱敏文本且返回 `isSaved: false`，防止遗失原始输出。
+  - `pivot-router.ts` 与 `hooks/tool-pipeline.ts` 支持区分 `bash` / `powershell` 代理环境变量注入（`$env:ALL_PROXY=...; cmd` 与 `& "proxychains4.exe"`）。
+  - `state.ts` 为 `recordCredential()` 增加按 `(type, account, domain, value)` 精准去重及域/序列号防同毫秒碰撞 ID；`writeStateSnapshot()` 与 `live-matrix.ts` 的 `flushLiveMatrix()` 增补 Windows 文件占用覆盖回退及 `finally` 清理遗留 `.tmp` 文件；`hooks/session.ts` 提升快照文件名精度至毫秒级加随机后缀防覆盖。
+- 桌面端与后台守护脚本加固：
+  - `app/main.js` 补齐 `backendProcess` `error`/`exit` 监听、派发子进程后立即 `closeSync(logFd)` 防止 FD 泄漏、修正 `checkPortOpen()` 对 `2xx~4xx` 状态码及响应流消费处理，并为定时轮询增加重入互斥与退出清理。
+  - `scripts/matrix-server.mjs` 保护畸形请求 URL 解析返回 `400`、跳过失效 SSE 客户端并在 CLI 端口异常时安全退出；`scripts/models-sync.mjs` 兼容 Windows 空文件名通知与写盘异常保护；`scripts/install.mjs` 修复 `toolsRoot` 双重反斜杠转义、支持乱序 CLI 参数并清理失效残留文件；`scripts/stop-pix.mjs` 收紧进程匹配范围；`scripts/launcher.rs` 显式输出扩展同步退出码与启动异常。
+- 回归断言：在 `acceptance/engineering-hardening.test.ts` 补充异常主动探针脱敏降级、磁盘只读归档保留脱敏输出、PowerShell/Bash 代理语法分轨与同毫秒多域凭据防碰撞断言（保留 `c17052c` 全链路脱敏与安全边界）。
+
 ## 3.8.0（2026-11-29）— 工程模块化重构与状态机/取证基线加固
 
 - 扩展层模块化重构：将原 `extension/index.ts` 按职责拆分为 `mermaid.ts`、`hooks/`（`session.ts`、`tool-pipeline.ts`）、`commands/pix-commands.ts`（新增 `/report` 与 `/cleanup`）与 `tools/`（`graph-tools.ts`、`recon-pivot-tools.ts`、`endpoint-tools.ts`、`cred-scope-tools.ts`），同步递归更新 `tsconfig.json` 与 `scripts/install.mjs` 递归部署前强类型检查。

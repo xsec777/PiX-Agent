@@ -115,47 +115,57 @@ fn start_web(project_dir: &Path) {
     if install_script.exists() {
         print!("  -> 同步扩展与武器库配置... ");
         io::stdout().flush().unwrap();
-        let _ = Command::new("node")
+        let sync_res = Command::new("node")
             .arg(&install_script)
             .arg("--no-patch")
             .current_dir(project_dir)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        println!("\x1b[32m完成\x1b[0m");
+        match sync_res {
+            Ok(s) if s.success() => println!("\x1b[32m完成\x1b[0m"),
+            Ok(s) => println!("\x1b[33m告警(退出码: {})\x1b[0m", s.code().unwrap_or(-1)),
+            Err(e) => println!("\x1b[31m失败({})\x1b[0m", e),
+        }
     }
 
     // 3. 启动模型缓存同步器
     let sync_script = project_dir.join("scripts").join("models-sync.mjs");
     if sync_script.exists() {
         let (out_stdio, err_stdio) = open_log_stdio(project_dir, "models-sync");
-        let _ = Command::new("node")
+        if let Err(e) = Command::new("node")
             .arg(&sync_script)
             .arg("--watch")
             .current_dir(project_dir)
             .stdout(out_stdio)
             .stderr(err_stdio)
-            .spawn();
+            .spawn()
+        {
+            println!("\x1b[33m[!] 启动 models-sync 失败: {}\x1b[0m", e);
+        }
     }
 
     // 4. 启动 pi-web 服务
     println!("  -> 拉起 pi-web 原生后端服务...");
     let (web_out, web_err) = open_log_stdio(project_dir, "pi-web");
-    if let Some(pi_web_js) = find_pi_web_entry(project_dir) {
-        let _ = Command::new("node")
+    let web_spawn = if let Some(pi_web_js) = find_pi_web_entry(project_dir) {
+        Command::new("node")
             .arg(&pi_web_js)
             .arg("--no-open")
             .current_dir(project_dir)
             .stdout(web_out)
             .stderr(web_err)
-            .spawn();
+            .spawn()
     } else {
-        let _ = Command::new("cmd")
+        Command::new("cmd")
             .args(["/c", "pi-web", "--no-open"])
             .current_dir(project_dir)
             .stdout(web_out)
             .stderr(web_err)
-            .spawn();
+            .spawn()
+    };
+    if let Err(e) = web_spawn {
+        println!("\x1b[31m[!] 拉起 pi-web 失败: {}\x1b[0m", e);
     }
 
     // 5. 轮询等待端口就绪 (最多等待 6 秒)

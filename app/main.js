@@ -22,6 +22,8 @@ let tray = null;
 let isQuitting = false;
 let backendProcess = null;
 let matrixProcess = null;
+let trayStatusTimer = null;
+let connectPollTimer = null;
 
 // 单实例锁 (防止重复打开多个窗口)
 const gotTheLock = app.requestSingleInstanceLock();
@@ -40,13 +42,22 @@ app.on("second-instance", () => {
 
 function checkPortOpen(port) {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
     const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
-      resolve(res.statusCode === 200);
+      res.resume();
+      res.once("error", () => finish(false));
+      const code = res.statusCode || 0;
+      finish(code >= 200 && code < 500);
     });
-    req.on("error", () => resolve(false));
+    req.once("error", () => finish(false));
     req.setTimeout(400, () => {
       req.destroy();
-      resolve(false);
+      finish(false);
     });
   });
 }
@@ -98,23 +109,37 @@ function openServiceLogFd(workDir, name) {
   }
 }
 
+function closeQuietly(fd) {
+  if (typeof fd !== "number") return;
+  try {
+    require("fs").closeSync(fd);
+  } catch {}
+}
+
 function startBackendServer() {
+  if (backendProcess && backendProcess.exitCode === null) return;
   const piWebJs = findPiWebJs();
   const workDir = resolveWorkDir();
   const logFd = openServiceLogFd(workDir, "pi-web");
   const stdio = typeof logFd === "number" ? ["ignore", logFd, logFd] : "ignore";
-  if (piWebJs) {
-    backendProcess = spawn("node", [piWebJs, "--no-open"], {
-      cwd: workDir,
-      windowsHide: true,
-      stdio
-    });
-  } else {
-    backendProcess = spawn("cmd.exe", ["/c", "pi-web", "--no-open"], {
-      cwd: workDir,
-      windowsHide: true,
-      stdio
-    });
+  try {
+    if (piWebJs) {
+      backendProcess = spawn("node", [piWebJs, "--no-open"], {
+        cwd: workDir,
+        windowsHide: true,
+        stdio
+      });
+    } else {
+      backendProcess = spawn("cmd.exe", ["/c", "pi-web", "--no-open"], {
+        cwd: workDir,
+        windowsHide: true,
+        stdio
+      });
+    }
+    backendProcess.once("error", () => { backendProcess = null; });
+    backendProcess.once("exit", () => { backendProcess = null; });
+  } finally {
+    closeQuietly(logFd);
   }
 }
 
@@ -127,19 +152,35 @@ async function ensureMatrixServer() {
   const workDir = resolveWorkDir();
   const logFd = openServiceLogFd(workDir, "matrix");
   const stdio = typeof logFd === "number" ? ["ignore", logFd, logFd] : "ignore";
-  matrixProcess = spawn("node", [matrixScript], {
-    cwd: workDir,
-    env: { ...process.env, PIX_MATRIX_HOST: "127.0.0.1", PIX_MATRIX_PORT: String(MATRIX_PORT) },
-    windowsHide: true,
-    stdio
-  });
-  matrixProcess.once("error", () => { matrixProcess = null; });
-  matrixProcess.once("exit", () => { matrixProcess = null; });
+  try {
+    matrixProcess = spawn("node", [matrixScript], {
+      cwd: workDir,
+      env: { ...process.env, PIX_MATRIX_HOST: "127.0.0.1", PIX_MATRIX_PORT: String(MATRIX_PORT) },
+      windowsHide: true,
+      stdio
+    });
+    matrixProcess.once("error", () => { matrixProcess = null; });
+    matrixProcess.once("exit", () => { matrixProcess = null; });
+  } finally {
+    closeQuietly(logFd);
+  }
   return true;
+}
+
+function clearTimers() {
+  if (trayStatusTimer) {
+    clearInterval(trayStatusTimer);
+    trayStatusTimer = null;
+  }
+  if (connectPollTimer) {
+    clearInterval(connectPollTimer);
+    connectPollTimer = null;
+  }
 }
 
 function cleanupAndQuit() {
   isQuitting = true;
+  clearTimers();
   stopOwnedProcess(matrixProcess);
   stopOwnedProcess(backendProcess);
   app.quit();
@@ -184,19 +225,28 @@ function createTray(iconPath) {
     tray.setContextMenu(contextMenu);
   };
 
+  let trayPolling = false;
   const refreshTrayStatus = async () => {
-    const [webRunning, matrixRunning] = await Promise.all([
-      checkPortOpen(PORT),
-      checkPortOpen(MATRIX_PORT)
-    ]);
-    if (tray && !tray.isDestroyed()) updateMenu(webRunning, matrixRunning);
+    if (trayPolling || isQuitting) return;
+    trayPolling = true;
+    try {
+      const [webRunning, matrixRunning] = await Promise.all([
+        checkPortOpen(PORT),
+        checkPortOpen(MATRIX_PORT)
+      ]);
+      if (tray && !tray.isDestroyed()) updateMenu(webRunning, matrixRunning);
+    } finally {
+      trayPolling = false;
+    }
   };
   refreshTrayStatus();
-  const trayStatusTimer = setInterval(refreshTrayStatus, 3000);
+  if (trayStatusTimer) clearInterval(trayStatusTimer);
+  trayStatusTimer = setInterval(refreshTrayStatus, 3000);
   trayStatusTimer.unref?.();
 
   // 双击托盘图标切换窗口显示/隐藏
   tray.on("double-click", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isVisible()) {
       mainWindow.hide();
     } else {
@@ -207,6 +257,7 @@ function createTray(iconPath) {
 
   // 单击托盘图标同样唤醒窗口
   tray.on("click", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (!mainWindow.isVisible()) {
       mainWindow.show();
       mainWindow.focus();
@@ -266,23 +317,33 @@ function createWindow() {
     await ensureMatrixServer();
 
     // 轮询等待端口就绪 (每 300ms 一次，最多等待 12s)
+    if (connectPollTimer) clearInterval(connectPollTimer);
     let retries = 0;
-    const interval = setInterval(async () => {
-      retries++;
-      const isUp = await checkPortOpen(PORT);
-      if (isUp) {
-        clearInterval(interval);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.loadURL(TARGET_URL);
+    let polling = false;
+    connectPollTimer = setInterval(async () => {
+      if (polling || isQuitting) return;
+      polling = true;
+      try {
+        retries++;
+        const isUp = await checkPortOpen(PORT);
+        if (isUp) {
+          clearInterval(connectPollTimer);
+          connectPollTimer = null;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.loadURL(TARGET_URL);
+          }
+        } else if (retries > 40) {
+          clearInterval(connectPollTimer);
+          connectPollTimer = null;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.executeJavaScript(`
+              const el = document.getElementById("status-text");
+              if (el) el.innerText = "服务启动超时，请检查端口 30141 是否被占用";
+            `).catch(() => {});
+          }
         }
-      } else if (retries > 40) {
-        clearInterval(interval);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.executeJavaScript(`
-            const el = document.getElementById("status-text");
-            if (el) el.innerText = "服务启动超时，请检查端口 30141 是否被占用";
-          `).catch(() => {});
-        }
+      } finally {
+        polling = false;
       }
     }, 300);
   }
@@ -300,6 +361,7 @@ app.whenReady().then(() => {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  clearTimers();
 });
 
 app.on("window-all-closed", () => {

@@ -10,7 +10,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { maskSecretValue, redactEvidenceRequest, sanitizeUrl } from "./redaction.ts";
 import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
@@ -320,14 +320,23 @@ function sanitizeSnapshotState(s: PixState): PixState {
 }
 
 function writeStateSnapshot(safeState: PixState = sanitizeSnapshotState(state)): void {
+	const cwd = process.cwd();
+	const file = join(cwd, "pix-state.json");
+	const tmp = join(cwd, `pix-state.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
+	const payload = JSON.stringify({ savedAt: new Date().toISOString(), state: safeState }, null, 2);
 	try {
-		const cwd = process.cwd();
-		const file = join(cwd, "pix-state.json");
-		const tmp = join(cwd, `pix-state.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
-		writeFileSync(tmp, JSON.stringify({ savedAt: new Date().toISOString(), state: safeState }, null, 2), "utf8");
+		writeFileSync(tmp, payload, "utf8");
 		renameSync(tmp, file);
 	} catch {
-		// cwd 存档容错
+		try {
+			writeFileSync(file, payload, "utf8");
+		} catch {
+			// cwd 存档容错
+		}
+	} finally {
+		try {
+			rmSync(tmp, { force: true });
+		} catch {}
 	}
 }
 
@@ -690,6 +699,8 @@ export function recordPivotSession(sess: {
 	return node;
 }
 
+let credentialSeq = 0;
+
 export function recordCredential(cred: {
 	id?: string;
 	account: string;
@@ -700,8 +711,22 @@ export function recordCredential(cred: {
 	privilegeScope?: "local_admin" | "domain_admin" | "domain_user" | "guest";
 	validTargets?: string[];
 }): CredentialNode {
-	const id = cred.id || `cred_${cred.type}_${cred.account}_${Date.now().toString(36).slice(-4)}`;
-	const existing = state.credentials.find((c) => c.id === id);
+	const matchedSame = !cred.id
+		? state.credentials.find(
+				(c) =>
+					c.type === cred.type &&
+					c.account === cred.account &&
+					(c.domain || "") === (cred.domain || "") &&
+					c.value === cred.value,
+		  )
+		: undefined;
+	const safeDomain = (cred.domain || "local").replace(/[^a-zA-Z0-9._-]/g, "_");
+	const safeAccount = cred.account.replace(/[^a-zA-Z0-9._-]/g, "_");
+	const id =
+		cred.id ||
+		matchedSame?.id ||
+		`cred_${cred.type}_${safeDomain}_${safeAccount}_${(++credentialSeq).toString(36)}`;
+	const existing = matchedSame || state.credentials.find((c) => c.id === id);
 	const node: CredentialNode = {
 		id,
 		account: cred.account,

@@ -38,7 +38,13 @@ export async function cleanupPivotConfigs(): Promise<CleanupSummary> {
 interface NativeProxyRule {
 	match: RegExp;
 	hasProxy: (cmd: string) => boolean;
-	inject: (cmd: string, proxyUrl: string, port: number) => string;
+	inject: (cmd: string, proxyUrl: string, port: number, shellType?: "bash" | "powershell") => string;
+}
+
+function prependProxyEnv(cmd: string, port: number, shellType: "bash" | "powershell" = "bash"): string {
+	return shellType === "powershell"
+		? `$env:ALL_PROXY="socks5://127.0.0.1:${port}"; ${cmd}`
+		: `ALL_PROXY="socks5://127.0.0.1:${port}" ${cmd}`;
 }
 
 const NATIVE_PROXY_RULES: NativeProxyRule[] = [
@@ -100,7 +106,7 @@ const NATIVE_PROXY_RULES: NativeProxyRule[] = [
 		// AD/内网 Python 工具 (certipy / bloodhound / impacket / pypykatz)
 		match: /\b(?:python(?:\.exe)?\s+.*(?:certipy|bloodhound|secretsdump|psexec|wmiexec|smbclient|pypykatz)\b|(?:certipy|bloodhound-python)(?:\.exe)?\b)/i,
 		hasProxy: (cmd) => /(?:--dc-ip|-target-ip|ALL_PROXY)/i.test(cmd) && /proxy/i.test(cmd),
-		inject: (cmd, _proxyUrl, port) => `ALL_PROXY="socks5://127.0.0.1:${port}" ${cmd}`,
+		inject: (cmd, _proxyUrl, port, shellType = "bash") => prependProxyEnv(cmd, port, shellType),
 	},
 ];
 
@@ -145,6 +151,7 @@ export function ensureProxychainsConfig(session: PivotSessionNode): string {
 export function wrapCommandWithPivot(
 	command: string,
 	targetIp?: string,
+	shellType: "bash" | "powershell" = "bash",
 ): { command: string; viaPivot: PivotSessionNode | null; strategy?: "native" | "proxychains"; hopsCount: number } {
 	if (!targetIp) {
 		// 尝试从命令行中提取首个 IPv4 地址（排除 127.0.0.1 / 0.0.0.0）
@@ -174,7 +181,7 @@ export function wrapCommandWithPivot(
 				if (rule.hasProxy(command)) {
 					return { command, viaPivot: route, strategy: "native", hopsCount: 1 };
 				}
-				const injected = rule.inject(command, proxyUrl, route.localListenPort);
+				const injected = rule.inject(command, proxyUrl, route.localListenPort, shellType);
 				return { command: injected, viaPivot: route, strategy: "native", hopsCount: 1 };
 			}
 		}
@@ -188,11 +195,12 @@ export function wrapCommandWithPivot(
 	// 3. 兜底包裹链式 proxychains4.exe
 	const confPath = hopsCount > 1 ? ensureMultiHopProxychainsConfig(activeSessions) : ensureProxychainsConfig(route);
 	if (existsSync(PROXYCHAINS_EXE)) {
-		const wrapped = `"${PROXYCHAINS_EXE}" -q -f "${confPath}" ${command}`;
+		const prefix = shellType === "powershell" ? "& " : "";
+		const wrapped = `${prefix}"${PROXYCHAINS_EXE}" -q -f "${confPath}" ${command}`;
 		return { command: wrapped, viaPivot: route, strategy: "proxychains", hopsCount };
 	}
 
 	// 若未发现 proxychains 二进制，回退到环境代理变量前置注入
-	const envWrapped = `ALL_PROXY="socks5://127.0.0.1:${route.localListenPort}" ${command}`;
+	const envWrapped = prependProxyEnv(command, route.localListenPort, shellType);
 	return { command: envWrapped, viaPivot: route, strategy: "native", hopsCount };
 }

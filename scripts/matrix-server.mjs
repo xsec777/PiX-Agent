@@ -76,6 +76,10 @@ export function getMatrixData() {
 function broadcastSSE(data) {
 	const payload = `data: ${JSON.stringify(data)}\n\n`;
 	for (const client of sseClients) {
+		if (client.destroyed || client.writableEnded) {
+			sseClients.delete(client);
+			continue;
+		}
 		try {
 			client.write(payload);
 		} catch {
@@ -426,7 +430,14 @@ const HTML_PAGE = `<!DOCTYPE html>
 /** Passive read-only HTTP server. Caller chooses a local bind address; import alone opens nothing. */
 export function createMatrixServer() {
 	return http.createServer((req, res) => {
-	const url = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`);
+	let url;
+	try {
+		url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+	} catch {
+		res.writeHead(400, { "Content-Type": "application/json" });
+		res.end(JSON.stringify({ error: "Bad Request", message: "Malformed request URL" }));
+		return;
+	}
 
 	// Passive telemetry only: reject all methods that could be interpreted as writes.
 	if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
@@ -474,6 +485,11 @@ if (process.argv[1] && /matrix-server\.mjs$/i.test(process.argv[1].replace(/\\/g
 	const server = createMatrixServer();
 	const stopWatcher = watchMatrixFile();
 	server.on('close', stopWatcher);
+	server.on('error', (err) => {
+		console.error(`[PiX Matrix Server] 启动/监听失败: ${err.message}`);
+		stopWatcher();
+		process.exitCode = 1;
+	});
 	server.listen(PORT, HOST, () => {
 		console.log(`[PiX Matrix Server] 只读遥测大屏已启动: http://${HOST}:${PORT}`);
 	});

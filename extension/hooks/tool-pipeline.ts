@@ -86,7 +86,8 @@ export function registerToolPipelineHooks(pi: ExtensionAPI): void {
 		ensureTimeout(event.toolName, event.input as Record<string, unknown>);
 
 		// ④ 跳板透明路由注入
-		const pivotWrapped = wrapCommandWithPivot(cmd);
+		const shellType = event.toolName === "powershell" ? "powershell" : "bash";
+		const pivotWrapped = wrapCommandWithPivot(cmd, undefined, shellType);
 		if (pivotWrapped.viaPivot && pivotWrapped.command !== cmd) {
 			(event.input as Record<string, unknown>).command = pivotWrapped.command;
 		}

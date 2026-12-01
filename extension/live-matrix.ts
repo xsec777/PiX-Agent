@@ -8,7 +8,7 @@
  * 4. 导出 readLiveMatrixSnapshot / emitMatrixUpdate / flushLiveMatrix。
  */
 
-import { writeFileSync, renameSync, readFileSync, existsSync } from "node:fs";
+import { writeFileSync, renameSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	getAllHosts,
@@ -125,6 +125,10 @@ export function flushLiveMatrix(source = "manual"): LiveMatrixSnapshot | null {
 		} catch {
 			return null;
 		}
+	} finally {
+		try {
+			rmSync(tmpFile, { force: true });
+		} catch {}
 	}
 }
 

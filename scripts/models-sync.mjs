@@ -39,20 +39,32 @@ function prune() {
   if (ghosts.length === 0) return false;
   for (const k of ghosts) delete store[k];
   const tmp = storeJson + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
-  fs.renameSync(tmp, storeJson);
-  console.log(`[pix-sync] ${new Date().toLocaleTimeString()} 剪除幽灵缓存: ${ghosts.join(", ")}`);
-  return true;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
+    fs.renameSync(tmp, storeJson);
+    console.log(`[pix-sync] ${new Date().toLocaleTimeString()} 剪除幽灵缓存: ${ghosts.join(", ")}`);
+    return true;
+  } catch (err) {
+    console.warn(`[pix-sync] 写入缓存失败（稍后重试）: ${err?.message || err}`);
+    return false;
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {}
+  }
 }
 
 const pruned = prune();
 if (process.argv.includes("--watch")) {
   console.log("[pix-sync] 监听中:", agentDir);
   let t = null;
-  fs.watch(agentDir, (_, filename) => {
-    if (filename !== "models.json") return;
+  const watcher = fs.watch(agentDir, (_, filename) => {
+    if (filename && filename !== "models.json") return;
     clearTimeout(t);
     t = setTimeout(prune, 500); // 防抖：等写入完成
+  });
+  watcher.on("error", (err) => {
+    console.warn("[pix-sync] 文件监听异常:", err?.message || err);
   });
 } else {
   console.log(pruned ? "[pix-sync] 剪枝完成（见上方明细）" : "[pix-sync] 无幽灵缓存");

@@ -160,8 +160,14 @@ export function evaluateDifferential(
 	});
 }
 
+const MAX_PROBE_BODY_BYTES = 256 * 1024;
+
 function buildProbeTarget(probe: VerificationProbe, payload: string): { url: string; body?: string } {
 	const method = probe.method || "GET";
+	const parsed = new URL(probe.targetUrl);
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		throw new Error(`不支持的协议: ${parsed.protocol}`);
+	}
 	if (method === "GET") {
 		if (probe.targetUrl.includes("{{PAYLOAD}}")) {
 			return { url: probe.targetUrl.replace(/\{\{PAYLOAD\}\}/g, encodeURIComponent(payload)) };
@@ -180,6 +186,53 @@ function buildProbeTarget(probe: VerificationProbe, payload: string): { url: str
 	return { url: probe.targetUrl, body: payload };
 }
 
+async function readBodyCapped(res: Response, maxBytes = MAX_PROBE_BODY_BYTES): Promise<string> {
+	if (!res.body || typeof res.body.getReader !== "function") {
+		const txt = await res.text();
+		return txt.length > maxBytes ? txt.slice(0, maxBytes) : txt;
+	}
+	const reader = res.body.getReader();
+	const decoder = new TextDecoder();
+	let out = "";
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done || !value) break;
+			const remaining = maxBytes - total;
+			if (remaining <= 0) break;
+			const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+			out += decoder.decode(slice, { stream: true });
+			total += slice.byteLength;
+			if (total >= maxBytes) {
+				await reader.cancel().catch(() => {});
+				break;
+			}
+		}
+		out += decoder.decode();
+	} finally {
+		reader.releaseLock();
+	}
+	return out;
+}
+
+function buildPostHeaders(
+	headers: Record<string, string> | undefined,
+	body: string | undefined,
+): Record<string, string> | undefined {
+	if (!headers && !body) return undefined;
+	const merged: Record<string, string> = { ...(headers ?? {}) };
+	const hasContentType = Object.keys(merged).some((k) => k.toLowerCase() === "content-type");
+	if (!hasContentType && body !== undefined) {
+		const trimmed = body.trim();
+		merged["Content-Type"] =
+			trimmed.startsWith("{") || trimmed.startsWith("[")
+				? "application/json"
+				: "application/x-www-form-urlencoded";
+	}
+	return merged;
+}
+
 async function sendSingleProbe(
 	probe: VerificationProbe,
 	payload: string,
@@ -187,18 +240,19 @@ async function sendSingleProbe(
 ): Promise<{ status: number; body: string; timeMs: number }> {
 	const method = probe.method || "GET";
 	const built = buildProbeTarget(probe, payload);
+	const headers = method === "POST" ? buildPostHeaders(probe.headers, built.body) : probe.headers;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	const start = Date.now();
 	try {
 		const res = await fetch(built.url, {
 			method,
-			headers: probe.headers,
+			headers,
 			body: method === "POST" ? built.body : undefined,
 			redirect: "manual",
 			signal: controller.signal,
 		});
-		const body = await res.text();
+		const body = await readBodyCapped(res, MAX_PROBE_BODY_BYTES);
 		return { status: res.status, body, timeMs: Date.now() - start };
 	} finally {
 		clearTimeout(timer);
@@ -212,9 +266,20 @@ export async function executeDifferentialProbe(
 	probe: VerificationProbe,
 	timeoutMs = 10000,
 ): Promise<VerificationVerdict> {
-	const trueResp = await sendSingleProbe(probe, probe.truePayload, timeoutMs);
-	const falseResp = probe.falsePayload !== undefined
-		? await sendSingleProbe(probe, probe.falsePayload, timeoutMs)
-		: undefined;
-	return evaluateDifferential(probe, trueResp, falseResp);
+	try {
+		const trueResp = await sendSingleProbe(probe, probe.truePayload, timeoutMs);
+		const falseResp = probe.falsePayload !== undefined
+			? await sendSingleProbe(probe, probe.falsePayload, timeoutMs)
+			: undefined;
+		return evaluateDifferential(probe, trueResp, falseResp);
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		return sanitizeVerdict({
+			reproduced: false,
+			verdict: "inconclusive",
+			confidence: "low",
+			diffSignature: "ProbeError",
+			summary: `主动 HTTP 探针请求异常（已降级为待复核）: ${msg}`,
+		});
+	}
 }

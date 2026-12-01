@@ -92,9 +92,10 @@ export function registerSessionHooks(pi: ExtensionAPI): void {
 		try {
 			const dir = join(process.cwd(), "pix-snapshots");
 			mkdirSync(dir, { recursive: true });
-			const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+			const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 23);
+			const suffix = Math.random().toString(36).slice(2, 5);
 			writeFileSync(
-				join(dir, `board-${ts}.md`),
+				join(dir, `board-${ts}-${suffix}.md`),
 				`# 画板快照 ${new Date().toLocaleString()}\n\n模式 ${state.mode} · 节点 ${state.nodes.length} · 边 ${state.edges.length}\n\n\`\`\`mermaid\n${toMindmap()}\n\`\`\`\n`,
 				"utf8",
 			);
