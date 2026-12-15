@@ -13,8 +13,11 @@ import {
 	recordCredential,
 	recordEndpoint,
 	isResolvedStatus,
+	getAllEndpoints,
+	normalizeEndpointUrl,
 	type HostService,
 	type NetworkScope,
+	type EndpointNode,
 } from "./state.ts";
 
 export interface SniffSummary {
@@ -282,6 +285,7 @@ export function sniffAndHydrate(command: string, output: string): SniffSummary {
 		};
 
 			// 3.1 嗅探 Nuclei 漏洞命中: [vuln-id] [http] [severity] https://target/path
+			// 中高危命中先入账为 escalating（待 verify_finding / 手工复现后坐实 confirmed），避免扫描器误报绕过门禁
 			const nucleiRe = /\[([a-zA-Z0-9_.:-]+)\]\s+\[(?:http|https)\]\s+\[(info|low|medium|high|critical)\]\s+(https?:\/\/[^\s"'<>\\]+)/gi;
 		while ((m = nucleiRe.exec(cleanOutput)) !== null) {
 			const vulnId = m[1];
@@ -356,3 +360,153 @@ export function sniffAndHydrate(command: string, output: string): SniffSummary {
 
 		return summary;
 	}
+
+export interface ApiReconCaptureResult {
+	importedCount: number;
+	updatedCount: number;
+	skippedCount: number;
+	endpoints: EndpointNode[];
+}
+
+interface RawCaptureEntry {
+	url?: string;
+	path?: string;
+	method?: string;
+	params?: unknown;
+	bodyKeys?: unknown;
+	authRequired?: boolean;
+	discoveredFrom?: string;
+}
+
+const RECON_STATIC_EXT_RE =
+	/\.(?:png|jpg|jpeg|gif|svg|ico|css|js|woff|woff2|ttf|eot|map|mp4|avi|mp3|pdf|doc|docx|xls|xlsx)(?:\?.*)?$/i;
+
+function resolveCaptureUrl(rawUrl: string, baseUrl?: string): string | null {
+	const cleaned = rawUrl.trim();
+	if (!cleaned || RECON_STATIC_EXT_RE.test(cleaned)) return null;
+	if (/^https?:\/\//i.test(cleaned) || /^wss?:\/\//i.test(cleaned)) {
+		return cleaned;
+	}
+	if (!baseUrl) return null;
+	try {
+		return new URL(cleaned, baseUrl).toString();
+	} catch {
+		return null;
+	}
+}
+
+function parseApiReconEntries(rawContent: string, fallbackBaseUrl?: string): { baseUrl?: string; items: RawCaptureEntry[] } {
+	const trimmed = rawContent.trim();
+	if (!trimmed) return { baseUrl: fallbackBaseUrl, items: [] };
+
+	// 1. JSON site_map.json 形态
+	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+		try {
+			const parsed = JSON.parse(trimmed) as
+				| RawCaptureEntry[]
+				| { baseUrl?: string; target?: string; endpoints?: RawCaptureEntry[]; items?: RawCaptureEntry[] };
+			const baseUrl = Array.isArray(parsed) ? fallbackBaseUrl : parsed.baseUrl || parsed.target || fallbackBaseUrl;
+			const items = Array.isArray(parsed) ? parsed : parsed.endpoints ?? parsed.items ?? [];
+			return { baseUrl, items: Array.isArray(items) ? items : [] };
+		} catch {}
+	}
+
+	// 2. api_merged.txt 文本行形态
+	const items: RawCaptureEntry[] = [];
+	for (const rawLine of trimmed.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || line.startsWith("#") || line.startsWith("//")) continue;
+
+		// 例: [POST] https://app/api/save (params: a, b) 或 GET /api/user?id=1
+		const mLine = /^(?:\[(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\]|(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS))\s+(\S+)(.*)$/i.exec(line);
+		if (mLine) {
+			const method = (mLine[1] || mLine[2] || "GET").toUpperCase();
+			const target = mLine[3];
+			const tail = mLine[4] || "";
+			const paramMatch = /params?:\s*([^)\]}]+)/i.exec(tail);
+			const params = paramMatch
+				? paramMatch[1]
+						.split(/[,，\s]+/)
+						.map((p) => p.trim())
+						.filter(Boolean)
+				: undefined;
+			items.push({ url: target, method, params });
+			continue;
+		}
+
+		const urlMatch = /(https?:\/\/[^\s"'<>]+|\/[^\s"'<>]+)/.exec(line);
+		if (urlMatch) {
+			items.push({ url: urlMatch[1], method: "GET" });
+		}
+	}
+	return { baseUrl: fallbackBaseUrl, items };
+}
+
+/**
+ * 批量解析并入账 SPA api-recon 产出的 site_map.json / api_merged.txt 到 EndpointLedger
+ */
+export function ingestApiReconCapture(input: {
+	rawContent: string;
+	baseUrl?: string;
+	source?: string;
+}): ApiReconCaptureResult {
+	const { baseUrl, items } = parseApiReconEntries(input.rawContent, input.baseUrl);
+	const beforeKeys = new Set(
+		getAllEndpoints().map((e) => `${e.method}:${normalizeEndpointUrl(e.url)}`),
+	);
+	let importedCount = 0;
+	let updatedCount = 0;
+	let skippedCount = 0;
+	const touchedMap = new Map<string, EndpointNode>();
+
+	for (const item of items) {
+		const targetRaw = item.url || item.path || "";
+		const fullUrl = resolveCaptureUrl(targetRaw, baseUrl);
+		if (!fullUrl) {
+			skippedCount++;
+			continue;
+		}
+
+		const method = (item.method || "GET").toUpperCase();
+		const paramSet = new Set<string>();
+		try {
+			const u = new URL(fullUrl);
+			for (const k of u.searchParams.keys()) paramSet.add(k);
+		} catch {}
+		if (Array.isArray(item.params)) {
+			for (const p of item.params) {
+				if (typeof p === "string" && p.trim()) paramSet.add(p.trim());
+			}
+		}
+		if (Array.isArray(item.bodyKeys)) {
+			for (const k of item.bodyKeys) {
+				if (typeof k === "string" && k.trim()) paramSet.add(k.trim());
+			}
+		}
+
+		const key = `${method}:${normalizeEndpointUrl(fullUrl)}`;
+		const existedBefore = beforeKeys.has(key);
+		const node = recordEndpoint({
+			url: fullUrl,
+			method,
+			params: paramSet.size > 0 ? Array.from(paramSet) : undefined,
+			authRequired: item.authRequired,
+			discoveredFrom: item.discoveredFrom || input.source || "api-recon",
+		});
+
+		if (!existedBefore) {
+			beforeKeys.add(key);
+			importedCount++;
+		} else {
+			updatedCount++;
+		}
+		touchedMap.set(node.id, node);
+	}
+
+	return {
+		importedCount,
+		updatedCount,
+		skippedCount,
+		endpoints: Array.from(touchedMap.values()),
+	};
+}

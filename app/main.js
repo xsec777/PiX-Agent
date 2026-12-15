@@ -313,7 +313,9 @@ function createWindow() {
   // 检查并连接后端 Web 接口
   async function connectToService() {
     const running = await checkPortOpen(PORT);
-    if (!running) startBackendServer();
+    if (!running) {
+      startBackendServer();
+    }
     await ensureMatrixServer();
 
     // 轮询等待端口就绪 (每 300ms 一次，最多等待 12s)

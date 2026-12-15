@@ -24,10 +24,19 @@ docs/PiX-画板v4设计方案.md
 docs/PiX-画板可视化与归档滚动方案.md
 # 验收/运行产物
 pix-state.json
-pix-state.tmp
+pix-state*.tmp
 pix-snapshots/
 pix-live-matrix.json
 pix-live-matrix.*.tmp
+.pix/
+extension/.cache/
+extension/pix-config.json
+pix-config.json
+scripts/__pycache__/
+skills/xt/
+skills/recon/
+skills/api-recon/
+pi-web-source/
 .pix/artifacts/
 extension/.cache/
 

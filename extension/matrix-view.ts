@@ -10,12 +10,14 @@
 import {
 	getAllHosts,
 	getAllEndpoints,
+	getEndpointDetail,
 	getMatrixMetrics,
 	getPendingEndpointsQueue,
 	type EndpointNode,
 } from "./state.ts";
 import { sanitizeUrl } from "./redaction.ts";
 import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
+import { shouldMaskByDefault } from "./runtime-config.ts";
 
 // ANSI 颜色代码定义 (跨平台终端兼容)
 const ANSI = {
@@ -162,41 +164,41 @@ export function renderMatrixView(): string {
 
 /** 渲染单端点详细证据抽屉 */
 export function renderEndpointDetail(idOrUrl: string): string {
-	const endpoints = getAllEndpoints();
-	const ep = endpoints.find((e) => e.id === idOrUrl || e.url === idOrUrl);
+	const ep = getEndpointDetail(idOrUrl);
 	if (!ep) {
 		return `${ANSI.red}未找到端点「${idOrUrl}」，输入 /matrix 查全量列表。${ANSI.reset}`;
 	}
+	const mask = shouldMaskByDefault();
 
 	const L: string[] = [];
 	L.push("");
-	L.push(`${ANSI.bold}🔎 端点详情下钻: [${ep.id}] ${sanitizeUrl(ep.url)}${ANSI.reset}`);
+	L.push(`${ANSI.bold}🔎 端点详情下钻: [${ep.id}] ${mask ? sanitizeUrl(ep.url) : ep.url}${ANSI.reset}`);
 	L.push(`${ANSI.dim}──────────────────────────────────────────────────────────────────${ANSI.reset}`);
 	L.push(`HTTP 方法: ${formatMethod(ep.method)}`);
 	L.push(`状态流转: ${formatStatusBadge(ep.status)} (已测试: ${ep.testedTimes} 次 | 连续失败: ${ep.failureStreak || 0} 次)`);
 	L.push(`参数列表: ${(ep.params || []).join(", ") || "无"}`);
 	if (ep.vulnerabilities?.length) {
-		L.push(`${ANSI.red}确认漏洞: ${ep.vulnerabilities.map((v) => sanitizeEvidenceText(v)).join("、")}${ANSI.reset}`);
+		L.push(`${ANSI.red}确认漏洞: ${ep.vulnerabilities.map((v) => (mask ? sanitizeEvidenceText(v) : v)).join("、")}${ANSI.reset}`);
 	}
 
 	if (ep.evidenceRequest) {
 		L.push(`\n${ANSI.bold}实证请求报文 (Raw HTTP Request):${ANSI.reset}`);
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
-		L.push(sanitizeEvidenceText(ep.evidenceRequest).trim());
+		L.push((mask ? sanitizeEvidenceText(ep.evidenceRequest) : ep.evidenceRequest).trim());
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
 	}
 
 	if (ep.evidenceResponse) {
 		L.push(`\n${ANSI.bold}关键响应差分证据 (Response Snippet):${ANSI.reset}`);
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
-		L.push(runResponseHygieneGate(ep.evidenceResponse).sanitized.trim());
+		L.push((mask ? runResponseHygieneGate(ep.evidenceResponse).sanitized : ep.evidenceResponse).trim());
 		L.push(`${ANSI.dim}------------------------------------------------${ANSI.reset}`);
 	}
 
 	if (ep.testHistory?.length) {
 		L.push(`\n${ANSI.bold}测试生命周期流转履历 (${ep.testHistory.length} 次动作):${ANSI.reset}`);
 		ep.testHistory.forEach((h, idx) => {
-			L.push(`  ${idx + 1}. [${h.timestamp.slice(11, 19)}] ${formatStatusBadge(h.status)} - ${sanitizeEvidenceText(h.action)}`);
+			L.push(`  ${idx + 1}. [${h.timestamp.slice(11, 19)}] ${formatStatusBadge(h.status)} - ${mask ? sanitizeEvidenceText(h.action) : h.action}`);
 		});
 	}
 	L.push("");

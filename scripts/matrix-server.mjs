@@ -16,10 +16,44 @@ import path from "node:path";
 
 const PORT = Number.parseInt(process.env.PIX_MATRIX_PORT || "30142", 10);
 const HOST = process.env.PIX_MATRIX_HOST || "127.0.0.1";
-const CWD = process.cwd();
-const MATRIX_FILE = path.join(CWD, "pix-live-matrix.json");
 
 const sseClients = new Set();
+
+function resolveRuntimeCwd(cwdOverride) {
+	return path.resolve(cwdOverride || process.cwd());
+}
+
+function shouldMaskForPublic(cwd) {
+	const env = String(process.env.PIX_PROFILE || "").trim().toLowerCase();
+	if (env === "operator" || env === "local") return false;
+	if (env === "public_ci" || env === "public" || env === "opensource") return true;
+	for (const p of [
+		path.join(cwd, "pix-config.json"),
+		path.join(cwd, "extension", "pix-config.json"),
+	]) {
+		try {
+			if (fs.existsSync(p)) {
+				const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+				const prof = String(cfg?.profile || "").trim().toLowerCase();
+				if (prof === "operator" || prof === "local") return false;
+				if (prof === "public_ci" || prof === "public" || prof === "opensource") return true;
+			}
+		} catch {}
+	}
+	return true;
+}
+
+function maskTraceSnippet(text) {
+	return String(text || "")
+		.replace(/(Authorization:\s*Bearer\s+)[^\s\r\n"']+/gi, "$1[REDACTED_TOKEN]")
+		.replace(/(Authorization:\s*Basic\s+)[^\s\r\n"']+/gi, "$1[REDACTED_CREDENTIAL]")
+		.replace(/(Cookie:\s*)[^\r\n"']+/gi, "$1[REDACTED_COOKIE]")
+		.replace(/((?:X-(?:Api-Key|Token|Auth-Token|Access-Token)|Api-Key|Private-Token):\s*)[^\r\n"']+/gi, "$1[REDACTED_TOKEN]")
+		.replace(/("(?:password|passwd|secret|client_secret|token|accessToken|access_token|refreshToken)"\s*:\s*")[^"]+(")/gi, "$1[REDACTED_SECRET]$2")
+		.replace(/(^|[^\d])(1[3-9]\d)\d{4}(\d{4})(?=[^\d]|$)/g, "$1$2****$3")
+		.replace(/(^|[^\w])([1-9]\d{5})\d{8}(\d{3}[\dXx])(?=[^\w]|$)/g, "$1$2********$3")
+		.replace(/([a-zA-Z0-9_.+-]{1,2})[a-zA-Z0-9_.+-]+(@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)/g, "$1***$2");
+}
 
 const emptySwarm = () => ({
 	maxConcurrency: 2,
@@ -40,17 +74,19 @@ const emptySwarm = () => ({
 });
 
 /** Read the local snapshot; absent Swarm fields receive an idle display placeholder. */
-export function getMatrixData() {
-	if (fs.existsSync(MATRIX_FILE)) {
+export function getMatrixData(cwdOverride) {
+	const workDir = resolveRuntimeCwd(cwdOverride);
+	const matrixFile = path.join(workDir, "pix-live-matrix.json");
+	if (fs.existsSync(matrixFile)) {
 		try {
-			const parsed = JSON.parse(fs.readFileSync(MATRIX_FILE, "utf8"));
+			const parsed = JSON.parse(fs.readFileSync(matrixFile, "utf8"));
 			return { ...parsed, swarm: parsed.swarm ?? emptySwarm() };
 		} catch {
 			// Ignore malformed or unreadable snapshots and return an idle view.
 		}
 	}
 	return {
-		version: "2.0.16",
+		version: "3.5.2",
 		updatedAt: new Date().toISOString(),
 		lastSource: "idle",
 		metrics: {
@@ -73,7 +109,7 @@ export function getMatrixData() {
 }
 
 /** 广播 SSE 增量事件给所有已连接的浏览器客户端 */
-function broadcastSSE(data) {
+export function broadcastSSE(data) {
 	const payload = `data: ${JSON.stringify(data)}\n\n`;
 	for (const client of sseClients) {
 		if (client.destroyed || client.writableEnded) {
@@ -89,15 +125,21 @@ function broadcastSSE(data) {
 }
 
 /** Start a watcher only for an explicitly started server; returns a cleanup function. */
-export function watchMatrixFile() {
+export function watchMatrixFile(cwdOverride) {
+	const workDir = resolveRuntimeCwd(cwdOverride);
 	let watchDebounce = null;
 	let watcher = null;
 	try {
-		watcher = fs.watch(CWD, (_eventType, filename) => {
-			if (filename !== "pix-live-matrix.json") return;
-			if (watchDebounce) clearTimeout(watchDebounce);
-			watchDebounce = setTimeout(() => broadcastSSE(getMatrixData()), 150);
-		});
+		if (fs.existsSync(workDir)) {
+			watcher = fs.watch(workDir, (_eventType, filename) => {
+				if (filename !== "pix-live-matrix.json") return;
+				if (watchDebounce) clearTimeout(watchDebounce);
+				watchDebounce = setTimeout(() => broadcastSSE(getMatrixData(workDir)), 150);
+			});
+			if (watcher && typeof watcher.unref === "function") {
+				watcher.unref();
+			}
+		}
 	} catch {
 		// Filesystem watching is optional; REST reads still return the current snapshot.
 	}
@@ -105,6 +147,195 @@ export function watchMatrixFile() {
 		if (watchDebounce) clearTimeout(watchDebounce);
 		watcher?.close();
 	};
+}
+
+/** 读取安全沙箱内的 .pix/artifacts 或 .pix/evidence 文件切片 */
+export function readMatrixArtifactSlice(relPath, offset = 0, limit = 120, cwdOverride) {
+	const workDir = resolveRuntimeCwd(cwdOverride);
+	const rawPath = String(relPath || "").trim().replace(/\\/g, "/");
+	if (!rawPath) {
+		return { ok: false, status: 400, error: "Missing path parameter" };
+	}
+	const resolved = path.resolve(workDir, rawPath);
+	const allowedDirs = [
+		path.resolve(workDir, ".pix", "artifacts"),
+		path.resolve(workDir, ".pix", "evidence"),
+	];
+	const normResolved = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+	const isInsideSandbox = allowedDirs.some((dir) => {
+		const normDir = process.platform === "win32" ? dir.toLowerCase() : dir;
+		return normResolved.startsWith(normDir + path.sep);
+	});
+	if (!isInsideSandbox) {
+		return {
+			ok: false,
+			status: 403,
+			error: "Forbidden: only files inside .pix/artifacts/ or .pix/evidence/ can be read",
+		};
+	}
+	if (!fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+		return { ok: false, status: 404, error: `File not found: ${rawPath}` };
+	}
+	const mask = shouldMaskForPublic(workDir);
+	const rawLines = fs.readFileSync(resolved, "utf8").split("\n");
+	const safeOffset = Math.max(0, Number.parseInt(String(offset), 10) || 0);
+	const safeLimit = Math.max(1, Math.min(200, Number.parseInt(String(limit), 10) || 120));
+	const slicedLines = rawLines.slice(safeOffset, safeOffset + safeLimit).map((line) =>
+		mask ? maskTraceSnippet(line) : line,
+	);
+	return {
+		ok: true,
+		status: 200,
+		data: {
+			filePath: rawPath,
+			totalLines: rawLines.length,
+			offset: safeOffset,
+			limit: safeLimit,
+			content: slicedLines.join("\n"),
+			hasMore: safeOffset + safeLimit < rawLines.length,
+		},
+	};
+}
+
+/** 读取只读 Worker/Planner 过程轨迹 */
+export function readMatrixTraces(options = {}, cwdOverride) {
+	const workDir = resolveRuntimeCwd(cwdOverride);
+	const tracesDir = path.join(workDir, ".pix", "traces");
+	const mask = shouldMaskForPublic(workDir);
+	const filterWorker = String(options.workerId || "").trim();
+	const query = String(options.q || "").trim().toLowerCase();
+	const limit = Math.max(1, Math.min(200, Number.parseInt(String(options.limit || "50"), 10) || 50));
+
+	if (!fs.existsSync(tracesDir)) {
+		return { totalFiles: 0, summaries: [], entries: [] };
+	}
+
+	const files = fs.readdirSync(tracesDir).filter((f) => f.endsWith(".jsonl")).sort();
+	const summaries = [];
+	const entries = [];
+
+	for (const file of files) {
+		const full = path.join(tracesDir, file);
+		let raw = "";
+		try {
+			raw = fs.readFileSync(full, "utf8");
+		} catch {
+			continue;
+		}
+		const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+		let fileWorker = file.replace(/\.jsonl$/, "");
+		let endpointId;
+		let targetUrl;
+		let lastTimestamp;
+
+		for (const line of lines) {
+			try {
+				const rec = JSON.parse(line);
+				if (rec.workerId) fileWorker = rec.workerId;
+				if (rec.endpointId && !endpointId) endpointId = rec.endpointId;
+				if (rec.targetUrl && !targetUrl) targetUrl = rec.targetUrl;
+				if (rec.timestamp) lastTimestamp = rec.timestamp;
+				if (filterWorker && rec.workerId !== filterWorker) continue;
+				if (query) {
+					const hay = `${rec.command || ""}\n${rec.content || ""}\n${rec.targetUrl || ""}`.toLowerCase();
+					if (!hay.includes(query)) continue;
+				}
+				if (entries.length < limit) {
+					entries.push({
+						...rec,
+						command: mask && rec.command ? maskTraceSnippet(rec.command) : rec.command,
+						content: mask && rec.content ? maskTraceSnippet(rec.content) : rec.content,
+					});
+				}
+			} catch {}
+		}
+
+		summaries.push({
+			workerId: fileWorker,
+			file: `.pix/traces/${file}`,
+			endpointId,
+			targetUrl,
+			entryCount: lines.length,
+			lastTimestamp,
+		});
+	}
+
+	return { totalFiles: files.length, summaries, entries };
+}
+
+/** 读取 AttackPlan 规划与全局工作区覆盖率 */
+export function readMatrixPlanAndWorkspace(cwdOverride) {
+	const workDir = resolveRuntimeCwd(cwdOverride);
+	const matrix = getMatrixData(workDir);
+	let plan = Array.isArray(matrix.plan) ? matrix.plan : [];
+	let coverage = matrix.coverage || null;
+	let workspace = { hosts: matrix.hosts || [], endpointsCount: (matrix.endpoints || []).length };
+
+	const stateFile = path.join(workDir, "pix-state.json");
+	if (plan.length === 0 && fs.existsSync(stateFile)) {
+		try {
+			const snap = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+			if (Array.isArray(snap?.state?.attackPlan)) plan = snap.state.attackPlan;
+		} catch {}
+	}
+
+	const wsFile = path.join(workDir, ".pix", "workspace-assets.json");
+	if (fs.existsSync(wsFile)) {
+		try {
+			const ws = JSON.parse(fs.readFileSync(wsFile, "utf8"));
+			coverage = ws.coverage || coverage;
+			workspace = {
+				hosts: ws.hosts || workspace.hosts,
+				endpointsCount: Array.isArray(ws.endpoints) ? ws.endpoints.length : workspace.endpointsCount,
+				updatedAt: ws.updatedAt,
+			};
+		} catch {}
+	}
+
+	return { plan, coverage, workspace };
+}
+
+/** 读取单端点下钻详情（合并 .pix/evidence/ 完整正文） */
+export function readMatrixEndpointDetail(idOrUrl, cwdOverride) {
+	const workDir = resolveRuntimeCwd(cwdOverride);
+	const needle = String(idOrUrl || "").trim();
+	if (!needle) return null;
+
+	const matrix = getMatrixData(workDir);
+	let ep = (matrix.endpoints || []).find((e) => e.id === needle || e.url === needle) || null;
+
+	const evidenceDir = path.join(workDir, ".pix", "evidence");
+	if (fs.existsSync(evidenceDir)) {
+		for (const file of fs.readdirSync(evidenceDir)) {
+			if (!file.endsWith(".json")) continue;
+			try {
+				const rec = JSON.parse(fs.readFileSync(path.join(evidenceDir, file), "utf8"));
+				if (rec.endpointId === needle || rec.url === needle || (ep && rec.url === ep.url)) {
+					const mask = shouldMaskForPublic(workDir);
+					return {
+						...(ep || {}),
+						id: ep?.id || rec.endpointId,
+						url: rec.url,
+						method: rec.method,
+						status: ep?.status || rec.status,
+						vulnerabilities: ep?.vulnerabilities || rec.vulnerabilities,
+						evidenceFile: `.pix/evidence/${file}`,
+						evidenceRequest: mask && rec.evidenceRequest ? maskTraceSnippet(rec.evidenceRequest) : rec.evidenceRequest,
+						evidenceResponse: mask && rec.evidenceResponse ? maskTraceSnippet(rec.evidenceResponse) : rec.evidenceResponse,
+						testHistory: rec.testHistory || ep?.testHistory || [],
+					};
+				}
+			} catch {}
+		}
+	}
+	if (ep && shouldMaskForPublic(workDir)) {
+		return {
+			...ep,
+			evidenceRequest: ep.evidenceRequest ? maskTraceSnippet(ep.evidenceRequest) : ep.evidenceRequest,
+			evidenceResponse: ep.evidenceResponse ? maskTraceSnippet(ep.evidenceResponse) : ep.evidenceResponse,
+		};
+	}
+	return ep;
 }
 
 const HTML_PAGE = `<!DOCTYPE html>
@@ -428,7 +659,8 @@ const HTML_PAGE = `<!DOCTYPE html>
 </html>`;
 
 /** Passive read-only HTTP server. Caller chooses a local bind address; import alone opens nothing. */
-export function createMatrixServer() {
+export function createMatrixServer(options = {}) {
+	const cwdOverride = options.cwd;
 	return http.createServer((req, res) => {
 	let url;
 	try {
@@ -450,6 +682,14 @@ export function createMatrixServer() {
 		return;
 	}
 
+	const jsonReply = (status, data) => {
+		res.writeHead(status, {
+			"Content-Type": "application/json",
+			"Access-Control-Allow-Origin": "*",
+		});
+		res.end(JSON.stringify(data));
+	};
+
 	// 1. SSE 实时推流
 	if (url.pathname === "/events") {
 		res.writeHead(200, {
@@ -458,19 +698,57 @@ export function createMatrixServer() {
 			Connection: "keep-alive",
 			"Access-Control-Allow-Origin": "*",
 		});
-		res.write(`data: ${JSON.stringify(getMatrixData())}\n\n`);
+		res.write(`data: ${JSON.stringify(getMatrixData(cwdOverride))}\n\n`);
 		sseClients.add(res);
 		req.on("close", () => sseClients.delete(res));
 		return;
 	}
 
-	// 2. REST API 接口
-	if (url.pathname === "/api/matrix") {
-		res.writeHead(200, {
-			"Content-Type": "application/json",
-			"Access-Control-Allow-Origin": "*",
-		});
-		res.end(JSON.stringify(getMatrixData()));
+	// 2. REST API 只读接口
+	if (url.pathname === "/api/matrix" || url.pathname === "/api/snapshot") {
+		jsonReply(200, getMatrixData(cwdOverride));
+		return;
+	}
+
+	if (url.pathname === "/api/artifact") {
+		const relPath = url.searchParams.get("path") || "";
+		const offset = url.searchParams.get("offset") || "0";
+		const limit = url.searchParams.get("limit") || "120";
+		const slice = readMatrixArtifactSlice(relPath, offset, limit, cwdOverride);
+		if (!slice.ok) {
+			jsonReply(slice.status, { error: slice.error });
+			return;
+		}
+		jsonReply(200, slice.data);
+		return;
+	}
+
+	if (url.pathname === "/api/traces") {
+		const result = readMatrixTraces(
+			{
+				workerId: url.searchParams.get("workerId") || "",
+				q: url.searchParams.get("q") || "",
+				limit: url.searchParams.get("limit") || "50",
+			},
+			cwdOverride,
+		);
+		jsonReply(200, result);
+		return;
+	}
+
+	if (url.pathname === "/api/plan") {
+		jsonReply(200, readMatrixPlanAndWorkspace(cwdOverride));
+		return;
+	}
+
+	if (url.pathname === "/api/endpoint") {
+		const id = url.searchParams.get("id") || "";
+		const detail = readMatrixEndpointDetail(id, cwdOverride);
+		if (!detail) {
+			jsonReply(404, { error: `Endpoint not found: ${id}` });
+			return;
+		}
+		jsonReply(200, detail);
 		return;
 	}
 

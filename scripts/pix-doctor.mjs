@@ -123,6 +123,15 @@ const coreFiles = [
 	"extension/pivot-router.ts",
 	"extension/cred-vault.ts",
 	"extension/toolbox-data.ts",
+	"extension/runtime-config.ts",
+	"extension/execution-manager.ts",
+	"extension/worker-context.ts",
+	"extension/swarm-runtime.ts",
+	"extension/asset-store.ts",
+	"extension/trace-store.ts",
+	"extension/plan-store.ts",
+	"extension/tools/intel-tools.ts",
+	"extension/tool-search-helper.ts",
 ];
 
 const missing = coreFiles.filter((f) => !fs.existsSync(path.join(ROOT, f)));
@@ -130,6 +139,91 @@ if (missing.length === 0) {
 	report.push({ name: "核心扩展文件完整性", category: "integrity", status: "pass", current: `${coreFiles.length}/${coreFiles.length} 模块齐全` });
 } else {
 	report.push({ name: "核心扩展文件完整性", category: "integrity", status: "fail", current: `缺失 ${missing.join(", ")}`, recommendation: "重新同步仓库源码" });
+}
+
+// 7. 纯 CLI 工具可用性与可选真实无头探活 (--probe-tools)
+const PROBE_TOOLS = process.argv.includes("--probe-tools");
+try {
+	const { availability, loadRegistry } = await import("../extension/toolbox.ts");
+	const cards = loadRegistry();
+	const availableCards = cards.filter((c) => availability(c).available);
+	const brokenTestedCards = cards.filter(
+		(c) =>
+			!availability(c).available &&
+			c.tested === true &&
+			c.healthStatus !== "expired" &&
+			c.healthStatus !== "disabled" &&
+			c.healthStatus !== "degraded",
+	);
+	const disabledOrSlotCount = cards.length - availableCards.length - brokenTestedCards.length;
+	report.push({
+		name: "纯 CLI 工具箱静态清单",
+		category: "tools",
+		status: brokenTestedCards.length === 0 ? "pass" : "warn",
+		current:
+			brokenTestedCards.length === 0
+				? `可用 ${availableCards.length} 款健康纯 CLI${disabledOrSlotCount ? ` (已隔离停用/占位 ${disabledOrSlotCount} 项)` : ""}`
+				: `可用 ${availableCards.length}/${cards.length} 款 (异常 ${brokenTestedCards.map((c) => c.name).join(",")})`,
+	});
+
+	if (PROBE_TOOLS) {
+		const probeArgsMap = new Map([
+			["httpx", ["-version"]],
+			["subfinder", ["-version"]],
+			["nmap", ["--version"]],
+			["masscan", ["--help"]],
+			["ffuf", ["-V"]],
+			["fscan", ["--help"]],
+			["nuclei", ["-version"]],
+			["sqlmap", ["--version", "--batch"]],
+			["proxychains", ["-h"]],
+			["socat", ["-V"]],
+			["capa", ["--version"]],
+			["radare2", ["-v"]],
+			["yara-x", ["--version"]],
+			["kubectl-ro", ["version", "--client"]],
+			["nc", ["-h"]],
+			["certipy", ["-h"]],
+			["bloodhound", ["-h"]],
+			["pypykatz", ["-h"]],
+			["netexec", ["-h"]],
+		]);
+		let probedOk = 0;
+		const failedProbes = [];
+		for (const card of availableCards) {
+			const id = (card.id ?? card.name).toLowerCase();
+			const probeArgs = probeArgsMap.get(id);
+			if (!probeArgs || !card.path) continue;
+			const execBin = card.runtime === "direct" ? card.path : card.runtimePath || "python";
+			const execArgs = card.runtime === "direct" ? probeArgs : [card.path, ...probeArgs];
+			const env = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
+			if (card.extraPath?.length) {
+				const delim = process.platform === "win32" ? ";" : ":";
+				env.PATH = `${card.extraPath.join(delim)}${env.PATH ? `${delim}${env.PATH}` : ""}`;
+			}
+			const r = spawnSync(execBin, execArgs, { env, encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+			const allowed = card.allowedExitCodes?.length ? card.allowedExitCodes : [0];
+			if (r.status !== null && allowed.includes(r.status)) {
+				probedOk++;
+			} else {
+				failedProbes.push(`${id}(rc=${r.status})`);
+			}
+		}
+		report.push({
+			name: "纯 CLI 实机无头探活",
+			category: "tools",
+			status: failedProbes.length === 0 ? "pass" : "fail",
+			current: failedProbes.length === 0 ? `${probedOk} 项核心工具实测通畅 ✓` : `失败 ${failedProbes.join(", ")}`,
+			recommendation: failedProbes.length ? "核对对应工具路径、DLL extraPath 或运行环境" : undefined,
+		});
+	}
+} catch (err) {
+	report.push({
+		name: "纯 CLI 工具箱体检",
+		category: "tools",
+		status: "warn",
+		current: `跳过（加载 toolbox.ts 异常: ${err?.message || err}）`,
+	});
 }
 
 // 输出巡检大表

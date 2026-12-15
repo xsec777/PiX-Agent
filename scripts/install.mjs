@@ -46,14 +46,33 @@ function collectExtensionFiles(dir, relBase = "") {
 
 const FILES = collectExtensionFiles(EXT_SRC);
 
-/** 路径配置链（改良8）：install 时把实际仓库 tools 根写入 pix-config.json，跨机分发零手工 */
-function writePixConfig() {
-	const cfg = {
-		toolsRoot: join(ROOT, "tools"),
-		py310: process.env.PIX_PY310 ?? "python3",
+/** 路径配置链（改良8）：install 时把实际仓库 tools 根与运行 profile 写入 pix-config.json，跨机分发零手工 */
+export function buildMergedPixConfig(existingCfg = {}, env = process.env, rootDir = ROOT) {
+	const safePrev = existingCfg && typeof existingCfg === "object" && !Array.isArray(existingCfg) ? existingCfg : {};
+	const existingProfile =
+		safePrev.profile === "operator" || safePrev.profile === "public_ci" ? safePrev.profile : undefined;
+	return {
+		...safePrev,
+		profile: env.PIX_PROFILE ?? existingProfile ?? "public_ci",
+		toolsRoot: join(rootDir, "tools"),
+		py310: env.PIX_PY310 ?? safePrev.py310 ?? "python3",
 	};
-	writeFileSync(join(EXT_DST, "pix-config.json"), JSON.stringify(cfg, null, 2), "utf8");
-	console.log(`✓ pix-config.json 已写入（toolsRoot=${cfg.toolsRoot}）`);
+}
+
+function writePixConfig() {
+	const dstCfgPath = join(EXT_DST, "pix-config.json");
+	let existingCfg = {};
+	try {
+		if (existsSync(dstCfgPath)) {
+			const prev = JSON.parse(readFileSync(dstCfgPath, "utf8"));
+			if (prev && typeof prev === "object" && !Array.isArray(prev)) {
+				existingCfg = prev;
+			}
+		}
+	} catch {}
+	const cfg = buildMergedPixConfig(existingCfg, process.env, ROOT);
+	writeFileSync(dstCfgPath, JSON.stringify(cfg, null, 2), "utf8");
+	console.log(`✓ pix-config.json 已写入（profile=${cfg.profile}, toolsRoot=${cfg.toolsRoot}）`);
 }
 
 function status() {
@@ -184,21 +203,23 @@ function restartPiweb() {
 	}
 }
 
-const cliFlags = new Set(process.argv.slice(2));
-const knownFlags = new Set(["--status", "--no-patch", "--restart-piweb", "--skip-typecheck"]);
-const unknownFlags = [...cliFlags].filter((f) => !knownFlags.has(f));
+if (process.argv[1] && /install\.mjs$/i.test(process.argv[1].replace(/\\/g, "/"))) {
+	const cliFlags = new Set(process.argv.slice(2));
+	const knownFlags = new Set(["--status", "--no-patch", "--restart-piweb", "--skip-typecheck"]);
+	const unknownFlags = [...cliFlags].filter((f) => !knownFlags.has(f));
 
-if (unknownFlags.length > 0) {
-	console.error(`用法: node scripts/install.mjs [--no-patch | --status | --restart-piweb | --skip-typecheck] (未知参数: ${unknownFlags.join(", ")})`);
-	process.exitCode = 1;
-} else if (cliFlags.has("--status")) {
-	status();
-} else if (cliFlags.has("--no-patch")) {
-	installExt();
-} else if (cliFlags.has("--restart-piweb")) {
-	installExt();
-	patchWeb(); // 含 --restart-piweb 分支
-} else {
-	installExt();
-	patchWeb();
+	if (unknownFlags.length > 0) {
+		console.error(`用法: node scripts/install.mjs [--no-patch | --status | --restart-piweb | --skip-typecheck] (未知参数: ${unknownFlags.join(", ")})`);
+		process.exitCode = 1;
+	} else if (cliFlags.has("--status")) {
+		status();
+	} else if (cliFlags.has("--no-patch")) {
+		installExt();
+	} else if (cliFlags.has("--restart-piweb")) {
+		installExt();
+		patchWeb(); // 含 --restart-piweb 分支
+	} else {
+		installExt();
+		patchWeb();
+	}
 }

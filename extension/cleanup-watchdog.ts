@@ -1,7 +1,7 @@
 /** Explicit local-resource cleanup. No remote operations or automatic exit hooks. */
-import { lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 
 export type CleanupItemType = "file" | "process" | "port_forward" | "temp_config";
 export type CleanupItemStatus = "registered" | "cleaned" | "failed" | "skipped";
@@ -167,3 +167,143 @@ export class CleanupRegistry {
 		};
 	}
 }
+
+export function isProcessAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err: any) {
+		return err?.code === "EPERM";
+	}
+}
+
+/** 跨平台强制终结进程树（Windows 使用 taskkill /T /F，POSIX 优先杀死进程组 -pid） */
+export function killProcessTree(pid: number): { ok: boolean; errorMessage?: string } {
+	if (!isProcessAlive(pid)) {
+		return { ok: true };
+	}
+
+	if (process.platform === "win32") {
+		try {
+			const res = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+				windowsHide: true,
+				stdio: "ignore",
+				timeout: 5000,
+			});
+			if (!isProcessAlive(pid)) return { ok: true };
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {}
+			if (!isProcessAlive(pid)) return { ok: true };
+			const errText = res.error ? res.error.message : `taskkill exited with status ${res.status ?? "unknown"}`;
+			return { ok: false, errorMessage: `进程树 ${pid} 终止失败: ${errText}` };
+		} catch (e: any) {
+			return { ok: false, errorMessage: e?.message || String(e) };
+		}
+	}
+
+	try {
+		process.kill(-pid, "SIGKILL");
+	} catch {
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {}
+	}
+	if (!isProcessAlive(pid)) return { ok: true };
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch (e: any) {
+		if (isProcessAlive(pid)) {
+			return { ok: false, errorMessage: e?.message || String(e) };
+		}
+	}
+	return isProcessAlive(pid) ? { ok: false, errorMessage: `进程 ${pid} 仍存活` } : { ok: true };
+}
+
+/** 运行时后台执行进程树清理账本（供 ExecutionManager RunLease 使用） */
+export class ProcessTreeCleanupRegistry {
+	private items = new Map<string, CleanupItem>();
+	private counter = 0;
+
+	public registerFile(filePath: string, description = "临时落地文件"): string {
+		const id = `clean-file-${++this.counter}`;
+		this.items.set(id, { id, type: "file", target: filePath, description, registeredAt: Date.now(), status: "registered" });
+		return id;
+	}
+
+	public registerProcess(pid: number | string, description = "后台命令进程树"): string {
+		const id = `clean-proc-${++this.counter}`;
+		this.items.set(id, { id, type: "process", target: String(pid), description, registeredAt: Date.now(), status: "registered" });
+		return id;
+	}
+
+	public getPendingItems(): CleanupItem[] {
+		return Array.from(this.items.values()).filter((i) => i.status === "registered");
+	}
+
+	public getAllItems(): CleanupItem[] {
+		return Array.from(this.items.values()).map((i) => ({ ...i }));
+	}
+
+	public markCleaned(id: string): boolean {
+		const item = this.items.get(id);
+		if (!item) return false;
+		item.status = "cleaned";
+		item.cleanedAt = Date.now();
+		return true;
+	}
+
+	public executeAllCleanup(): CleanupSummary {
+		const all = Array.from(this.items.values());
+		for (const item of [...all].reverse()) {
+			if (item.status === "cleaned") continue;
+			try {
+				if (item.type === "file") {
+					if (existsSync(item.target)) unlinkSync(item.target);
+					item.status = "cleaned";
+					item.cleanedAt = Date.now();
+				} else if (item.type === "process") {
+					const pidNum = Number.parseInt(item.target, 10);
+					if (!Number.isNaN(pidNum) && pidNum > 0) {
+						const verdict = killProcessTree(pidNum);
+						if (verdict.ok) {
+							item.status = "cleaned";
+							item.cleanedAt = Date.now();
+						} else {
+							item.status = "failed";
+							item.errorMessage = verdict.errorMessage;
+						}
+					} else {
+						item.status = "cleaned";
+						item.cleanedAt = Date.now();
+					}
+				} else {
+					item.status = "cleaned";
+					item.cleanedAt = Date.now();
+				}
+			} catch (e: any) {
+				item.status = "failed";
+				item.errorMessage = e?.message || String(e);
+			}
+		}
+		const cleaned = all.filter((i) => i.status === "cleaned").length;
+		const failed = all.filter((i) => i.status === "failed").length;
+		const skipped = all.filter((i) => i.status === "skipped").length;
+		return {
+			totalItems: all.length,
+			cleanedCount: cleaned,
+			failedCount: failed,
+			skippedCount: skipped,
+			successRate: all.length === 0 ? 100 : Math.round((cleaned / all.length) * 100),
+			records: all.map((i) => ({ ...i })),
+		};
+	}
+
+	public reset(): void {
+		this.items.clear();
+		this.counter = 0;
+	}
+}
+
+export const globalProcessCleanupRegistry = new ProcessTreeCleanupRegistry();

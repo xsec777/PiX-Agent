@@ -153,6 +153,11 @@ export function createWorkerResult(options: CreateWorkerResultOptions): Readonly
  */
 const reconciledResultIds = new Set<string>();
 
+/** 重置已对账结果 ID 去重集合（供新会话切换隔离复用） */
+export function resetReconciledResults(): void {
+	reconciledResultIds.clear();
+}
+
 export function reconcileWorkerResult(result: WorkerResult): ReconciliationReport {
 	const check = validateWorkerResult(result);
 	if (!check.valid) {

@@ -130,6 +130,7 @@ def strip_board_button(root):
             continue
         s2 = strip.sub("\n", s)
         if s2 != s:
+            backup_once(root, f)
             open(f, "w", encoding="utf-8").write(s2)
             print("[-] 画板按钮注入已剥除:", os.path.relpath(f, root))
 

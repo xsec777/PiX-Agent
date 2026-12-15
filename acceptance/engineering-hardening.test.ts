@@ -32,8 +32,8 @@ registerPix({
 	},
 	appendEntry(type: string, data: any) { appendedEntries.push({ type, data }); },
 } as any);
-assert.equal(hooks.length, 7);
-assert.deepEqual(commands, ["mode", "auth", "task", "pix", "toolbox", "facts", "matrix", "ledger", "report", "cleanup"]);
+assert.equal(hooks.length, 8);
+assert.deepEqual(commands, ["mode", "auth", "task", "pix", "toolbox", "facts", "matrix", "ledger", "swarm", "report", "cleanup"]);
 assert.ok(tools.includes("analyze_credential_target"));
 assert.ok(!tools.includes("suggest_lateral_moves"));
 

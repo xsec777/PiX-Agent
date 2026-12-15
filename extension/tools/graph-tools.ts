@@ -12,6 +12,7 @@ import {
 	getAllHosts,
 	getAllSessions,
 	getState,
+	getWorkspaceCoverage,
 	nextId,
 	persist,
 	pushResult,
@@ -26,6 +27,8 @@ import { currentDelayMs, failureRate } from "../pacing.ts";
 import { toMermaid } from "../mermaid.ts";
 import { maskSecretValue, redactEvidenceRequest } from "../redaction.ts";
 import { runResponseHygieneGate, sanitizeEvidenceText } from "../pii-masker.ts";
+import { shouldMaskByDefault } from "../runtime-config.ts";
+import { getAllPlanSteps, getReadyPlanSteps } from "../plan-store.ts";
 
 export function registerGraphTools(pi: ExtensionAPI): void {
 	pi.registerTool({
@@ -194,6 +197,7 @@ export function registerGraphTools(pi: ExtensionAPI): void {
 		async execute(_toolCallId) {
 			const state = getState();
 			const { rate, full } = failureRate();
+			const mask = shouldMaskByDefault();
 			const text = JSON.stringify(
 				{
 					mode: state.mode,
@@ -206,25 +210,37 @@ export function registerGraphTools(pi: ExtensionAPI): void {
 						failureRate: Number(rate.toFixed(2)),
 						windowFull: full,
 					},
-					nodes: state.nodes.map((n) => ({
-						...n,
-						label: sanitizeEvidenceText(n.label),
-						detail: n.detail ? sanitizeEvidenceText(n.detail) : undefined,
-						evidenceRequest: n.evidenceRequest ? sanitizeEvidenceText(n.evidenceRequest) : undefined,
-						evidenceResponse: n.evidenceResponse ? runResponseHygieneGate(n.evidenceResponse).sanitized : undefined,
-						sampleProof: n.sampleProof ? sanitizeEvidenceText(n.sampleProof) : undefined,
-					})),
+					nodes: mask
+						? state.nodes.map((n) => ({
+								...n,
+								label: sanitizeEvidenceText(n.label),
+								detail: n.detail ? sanitizeEvidenceText(n.detail) : undefined,
+								evidenceRequest: n.evidenceRequest ? sanitizeEvidenceText(n.evidenceRequest) : undefined,
+								evidenceResponse: n.evidenceResponse ? runResponseHygieneGate(n.evidenceResponse).sanitized : undefined,
+								sampleProof: n.sampleProof ? sanitizeEvidenceText(n.sampleProof) : undefined,
+						  }))
+						: state.nodes,
 					edges: state.edges,
 					hypergraph: {
-						hosts: getAllHosts().map((h) => ({
-							...h,
-							compromiseVector: h.compromiseVector ? sanitizeEvidenceText(h.compromiseVector) : undefined,
-						})),
+						hosts: mask
+							? getAllHosts().map((h) => ({
+									...h,
+									compromiseVector: h.compromiseVector ? sanitizeEvidenceText(h.compromiseVector) : undefined,
+							  }))
+							: getAllHosts(),
 						sessions: getAllSessions(),
-						credentials: getAllCredentials().map((c) => ({
-							...c,
-							value: maskSecretValue(c.value),
-						})),
+						credentials: mask
+							? getAllCredentials().map((c) => ({
+									...c,
+									value: maskSecretValue(c.value),
+							  }))
+							: getAllCredentials(),
+					},
+					workspaceCoverage: getWorkspaceCoverage(),
+					attackPlan: {
+						total: getAllPlanSteps().length,
+						readyIds: getReadyPlanSteps().map((s) => s.id),
+						steps: getAllPlanSteps(),
 					},
 					failureCounts: state.failureCounts,
 					auth: state.auth ? { targets: state.auth.targets, source: state.auth.source } : null,

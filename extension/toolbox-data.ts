@@ -8,12 +8,13 @@
  *   - 路径配置链：环境变量 → 扩展目录 pix-config.json（install.mjs 写入）→ 默认
  */
 
-import { readFileSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { execSync } from "node:child_process";
+import { getRuntimeConfig } from "./runtime-config.ts";
 
-type ToolRuntime = "direct" | "python" | "java";
+export type ToolRuntime = "direct" | "python" | "onefox_py312" | "tool_venv" | "java" | "java8_jar" | "java8_cp" | "java21_jar";
+export type ToolHealthStatus = "healthy" | "degraded" | "expired" | "disabled";
 export type ToolCategory =
 	| "recon" // 信息收集（子域/存活/指纹/端口/目录/JS）
 	| "intranet" // 内网/横向
@@ -21,9 +22,11 @@ export type ToolCategory =
 	| "crypto" // 解密/凭证
 	| "reverse" // 逆向/二进制分析
 	| "cloud" // 云环境只读
+	| "mobile" // 移动端分析
 	| "util"; // 基础件
 
 export interface ToolCard {
+	id?: string;
 	name: string;
 	category: ToolCategory;
 	aliases: string[];
@@ -31,10 +34,28 @@ export interface ToolCard {
 	/** 实测可用（true=路径与姿势已验证；false=扩展位，需用户自装） */
 	tested: boolean;
 	runtime: ToolRuntime;
+	/** 运行健康评级 */
+	healthStatus?: ToolHealthStatus;
 	/** 工具可执行文件路径 */
 	path?: string;
 	/** python/java 解释器绝对路径 */
 	runtimePath?: string;
+	/** java -cp 主类 */
+	mainClass?: string;
+	/** 需要附加到 PATH 的依赖 DLL 目录（如 readelf/socat） */
+	extraPath?: string[];
+	/** 合法退出码白名单（默认 [0]） */
+	allowedExitCodes?: number[];
+	/** 需要自动清代理 */
+	clearProxy?: boolean;
+	/** 后台驻留型 */
+	execMode?: "oneshot" | "daemon";
+	/** 工作目录策略 */
+	cwdPolicy?: "isolated_session_tmp" | "tool_dir";
+	/** 强制补充参数（如 sqlmap --batch） */
+	forcedAppendArgs?: string[];
+	/** 安全护栏配置文件名 */
+	guardProfile?: string;
 	/** 需要 cd 到的工作目录（python 系工具） */
 	workdir?: string;
 	/** 唯一正确姿势（AI 编排模板，<占位符> 需替换） */
@@ -49,27 +70,21 @@ export interface ToolCard {
 	traps?: string[];
 	/** 扩展位的安装提示 */
 	installHint?: string;
+	/** 外部网关挂载标记 */
+	source?: "builtin" | "external";
 }
 
 /** 路径配置链（改良8）：环境变量 → 扩展目录 pix-config.json（install 写入）→ 默认（仓库开发态） */
-const EXT_DIR = dirname(fileURLToPath(import.meta.url));
-let pixConfig: { toolsRoot?: string; py310?: string } = {};
-try {
-	const cf = join(EXT_DIR, "pix-config.json");
-	if (existsSync(cf)) pixConfig = JSON.parse(readFileSync(cf, "utf8")) ?? {};
-} catch {
-	// 配置缺失/坏档：走默认
-}
+const runtimeCfg = getRuntimeConfig();
 
-export const TOOLS_ROOT =
-	process.env.PIX_TOOLS_ROOT ?? pixConfig.toolsRoot ?? join(EXT_DIR, "..", "tools");
+export const TOOLS_ROOT = runtimeCfg.toolsRoot;
 
 function resolvePython(): string {
 	if (process.env.PIX_PY310 && existsSync(process.env.PIX_PY310)) {
 		return process.env.PIX_PY310;
 	}
-	if (pixConfig.py310 && existsSync(pixConfig.py310)) {
-		return pixConfig.py310;
+	if (runtimeCfg.py310 && existsSync(runtimeCfg.py310)) {
+		return runtimeCfg.py310;
 	}
 	// 动态嗅探系统 PATH
 	try {
@@ -85,10 +100,11 @@ function resolvePython(): string {
 		if (first) return first;
 	} catch {}
 
-	// 历史常用盘符路径兜底探测
+	// 历史常用标准路径兜底探测
 	const commonPaths = [
 		"C:\\Python310\\python.exe",
 		"C:\\Python311\\python.exe",
+		"C:\\Python312\\python.exe",
 	];
 	for (const p of commonPaths) {
 		if (existsSync(p)) return p;
@@ -193,6 +209,7 @@ export const TOOLBOX: ToolCard[] = [
 		purpose: "大网段极速端口发现（无状态扫描，C 段/B 段首选）",
 		tested: true,
 		runtime: "direct",
+		allowedExitCodes: [0, 1],
 		path: TOOLS_ROOT + "\\01_AssetScan\\masscan\\masscan.exe",
 		invocation: "<path> <网段/CIDR> -p <端口集> --rate 500 -oL <输出.txt>",
 		hardRules: ["依赖 Npcap（已装）；--rate 500 起步绝不加码", "收尾出现 waiting 10-secs 是正常倒计时不是卡死"],
@@ -207,6 +224,7 @@ export const TOOLBOX: ToolCard[] = [
 		purpose: `目录爆破（随包通用字典 ${TOOLS_ROOT}\\wordlists\\网站目录字典\\dicc.txt 9638 条，另有全量字典树按目录取用）`,
 		tested: true,
 		runtime: "direct",
+		guardProfile: "dirsearch",
 		path: TOOLS_ROOT + "\\01_AssetScan\\dirsearch\\dirsearch-v0.5.0-windows-x64-threaded.exe",
 		invocation: "<path> -u <目标URL> -e php,jsp,asp,aspx,html,js -x 404,403 -w <字典路径> -O <输出.json>",
 		hardRules: [`包内 exe 不带内置字典，必加 -w 指向随包 ${TOOLS_ROOT}\\wordlists\\网站目录字典\\dicc.txt`, "必加 -x 404,403 过滤噪声码", "结果只作漏洞证明素材，不做下一步全自动跳转"],
@@ -261,6 +279,7 @@ export const TOOLBOX: ToolCard[] = [
 		purpose: "内网综合扫描（端口+服务+爆破+漏洞+域信息），拿到内网立足点后的首查工具",
 		tested: true,
 		runtime: "direct",
+		guardProfile: "fscan",
 		path: TOOLS_ROOT + "\\01_AssetScan\\fscan\\fscan-nolocal.exe",
 		invocation: "<path> -h <C段或IP> -nopoc",
 		hardRules: ["-h 是 host 参数不是 help（写错会当目标扫）", "首发探测加 -nopoc（只探不利用）", "输出 GBK 编码需转码后解析"],
@@ -276,6 +295,7 @@ export const TOOLBOX: ToolCard[] = [
 		purpose: "模板漏洞点射验证（引擎 v3.11.0，本地模板 1.3 万+，随模板库更新浮动）",
 		tested: true,
 		runtime: "direct",
+		guardProfile: "nuclei",
 		path: TOOLS_ROOT + "\\02_Exploit\\nuclei\\nuclei.exe",
 		invocation:
 			`四步点射：①拿指纹(httpx -tech-detect/EHole) → ②grep -ril "<产品关键词>" ${TOOLS_ROOT}\\02_Exploit\\nuclei-templates --include=*.yaml → ③读候选 YAML 确认无破坏性 → ④<path> -t <单个模板.yaml> -u <目标> -rl 10 -c 2 -je <输出.jsonl>`,
@@ -296,18 +316,21 @@ export const TOOLBOX: ToolCard[] = [
 		tested: true,
 		runtime: "python",
 		runtimePath: PY310,
+		clearProxy: true,
+		forcedAppendArgs: ["--batch"],
+		guardProfile: "sqlmap",
 		path: TOOLS_ROOT + "\\02_Exploit\\sqlmap\\sqlmap.py",
 		workdir: TOOLS_ROOT + "\\02_Exploit\\sqlmap",
 		invocation: "cd <workdir> && NO_PROXY=127.0.0.1,localhost HTTP_PROXY= HTTPS_PROXY= <runtime> sqlmap.py -r <请求文件.txt> -p <参数> --batch --level 2 --risk 1",
-		hardRules: [
-			"所有调用一律加 --batch（含 --version/-h，否则停在 Press Enter 挂死编排）",
-			"必加 -p 指定单一已确认参数（否则全参数扫）",
-			"遇授权范围内的 WAF 阻断，可在低风险验证中使用 --tamper=space2comment,between,randomcase；超出范围或触及写操作须先确认",
-			"仅对授权目标低频执行 --random-agent --threads=3；遵守目标方速率限制，遇 429/封禁立即停止并降速",
-			"无明确注入点不跑（禁全站裸扫）",
-			"禁全量 --dump：总量计数 + LIMIT 3~5 最小真实样本证明能拖多少",
-		],
-		params: ["-r 请求文件（保 Cookie/鉴权，推荐）", "-p 参数", "--batch 非交互", "--tamper=脚本（仅授权范围内低风险验证）", "--random-agent", "--threads=3", "--level/--risk 默认 1/1", "--dbs/-D --tables 取证链"],
+			hardRules: [
+				"所有调用一律加 --batch（含 --version/-h，否则停在 Press Enter 挂死编排）",
+				"必加 -p 指定参数（否则全参数扫）",
+				"遇 WAF 阻断必带 --tamper=space2comment,between,randomcase 或结合 Day 09 mutate_payload 变异输出",
+				"必须加 --random-agent 与 --threads 3 避免触发网关频控拉黑",
+				"无明确注入点不跑（禁全站裸扫）",
+				"禁全量 --dump：总量计数 + LIMIT 3~5 最小真实样本证明能拖多少",
+			],
+			params: ["-r 请求文件（保 Cookie/鉴权，推荐）", "-p 参数", "--batch 非交互", "--tamper=脚本", "--random-agent", "--level/--risk 默认 1/1", "--dbs/-D --tables 取证链"],
 		rate: "--level 2 --risk 1（--risk 3 破坏性慎用）",
 		traps: ["产出在 ~/.local/share/sqlmap/output/<host>/", "清代理"],
 	},
@@ -360,6 +383,7 @@ export const TOOLBOX: ToolCard[] = [
 		purpose: "逆向工程框架（反汇编/调试/补丁分析）",
 		tested: true,
 		runtime: "direct",
+		guardProfile: "radare2",
 		path: TOOLS_ROOT + "\\04_Misc\\radare2\\radare2-6.2.4-w64\\bin\\radare2.exe",
 		invocation: "<path> -q -c 'aaa; pdf @ main' <二进制>",
 		hardRules: ["批处理用 -q -c，禁交互模式"],
@@ -379,12 +403,12 @@ export const TOOLBOX: ToolCard[] = [
 		name: "strings-bin",
 		category: "reverse",
 		aliases: ["字符串提取", "strings"],
-		purpose: "二进制字符串提取（strings/objdump/readelf 三件套，随包带依赖 DLL）",
+		purpose: "二进制字符串与 PE/ELF 分析（strings/objdump 直接可用；readelf 需 extraPath 注入 libmsgpack-c.dll）",
 		tested: true,
 		runtime: "direct",
 		path: TOOLS_ROOT + "\\04_Misc\\binutils\\strings.exe",
 		invocation: "<path> <二进制> | grep -iE 'http|key|pass'",
-		hardRules: ["objdump/readelf 同目录；分析样本在隔离目录做，别混进项目"],
+		hardRules: ["strings.exe/objdump.exe 免外部 DLL；若调 readelf.exe 需保证 PATH 含 mingw64\\bin (libmsgpack-c.dll)"],
 	},
 	// ------------------------------------------------ recon
 	{
@@ -417,9 +441,9 @@ export const TOOLBOX: ToolCard[] = [
 		purpose: "内网协议验证（SMB/WinRM/LDAP/MSSQL 凭据喷洒与枚举，fscan 精细化）",
 		tested: true,
 		runtime: "direct",
-		path: existsSync(TOOLS_ROOT + "\\03_Intranet\\netexec\\nxc.exe") ? TOOLS_ROOT + "\\03_Intranet\\netexec\\nxc.exe" : "nxc",
+		path: existsSync(TOOLS_ROOT + "\\03_Intranet\\netexec\\nxc.exe") ? TOOLS_ROOT + "\\03_Intranet\\netexec\\nxc.exe" : "nxc.exe",
 		invocation: "<path> smb <目标> -u <用户> -p <密码> --shares",
-		hardRules: ["redt 模式须任务书明确覆盖；凭据验证仅限授权账号并单轮低频，遇锁定/限流立即停止", "支持 --local-auth 本地账户认证；哈希认证使用 -H <NTLM_HASH>"],
+		hardRules: ["redt 模式须任务书覆盖；凭据喷洒单轮低频", "支持 --local-auth 本地账户认证，密码哈希传 -H <NTLM_HASH>"],
 	},
 	{
 		name: "impacket",
@@ -430,7 +454,7 @@ export const TOOLBOX: ToolCard[] = [
 		runtime: "python",
 		path: existsSync(TOOLS_ROOT + "\\03_Intranet\\impacket\\secretsdump.py") ? TOOLS_ROOT + "\\03_Intranet\\impacket\\secretsdump.py" : "secretsdump.py",
 		invocation: "<runtime> <path> <域>/<用户>:<密码>@<目标>",
-		hardRules: ["redt 专属：任务书明示允许才用；动作全部留证；仅对授权目标执行", "哈希认证参数使用 -hashes :<NTLM_HASH>", "示例脚本在 <runtime> 同级 Scripts/ 下"],
+		hardRules: ["redt 专属：任务书明示允许才用；动作全部留证", "哈希传递使用 -hashes :<NTLM_HASH> 参数"],
 	},
 	// ------------------------------------------------ cloud（只读口径）
 
@@ -488,19 +512,20 @@ export const TOOLBOX: ToolCard[] = [
 	{
 		name: "proxychains",
 		category: "intranet",
-		aliases: ["代理链", "socks 代理", "proxychains4"],
-		purpose: "把本机命令的流量经 socks 代理链转发进内网（配合 chisel/frp 隧道）",
+		aliases: ["代理链", "socks 代理", "proxychains4", "proxychains_win32_x64"],
+		purpose: "把本机命令的流量经 socks 代理链转发进内网（使用实测可用的 proxychains_win32_x64.exe 0.6.8）",
 		tested: true,
 		runtime: "direct",
-		path: TOOLS_ROOT + "\\03_Intranet\\proxychains\\proxychains4.exe",
+		path: TOOLS_ROOT + "\\03_Intranet\\proxychains\\proxychains_win32_x64.exe",
 		invocation: "<path> -f <代理链配置> <命令>（配置：socks5 127.0.0.1 <隧道本地端口>）",
 		hardRules: [
 			"红线：代理链仅用于任务书授权范围内的内网目标",
 			"禁把代理链用于外网大流量（绕审计）；DNS 走 tunnel 模式防泄漏",
 			"隧道进程没了代理链立即失效——先穷举工具（nmap/fscan）再起代理，顺序不可逆",
+			"使用 proxychains_win32_x64.exe（原 proxychains4.exe 实测静默 rc=1 已弃用）",
 		],
 		params: ["-f 配置文件", "-q 安静", "<命令> 目标命令"],
-		installHint: "下载 proxychains-windows 构建放 tools/03_Intranet/proxychains/",
+		installHint: "使用 tools/03_Intranet/proxychains/proxychains_win32_x64.exe + proxychains_hook_x64.dll",
 	},
 	{
 		name: "ssh-tunnel",
@@ -523,17 +548,20 @@ export const TOOLBOX: ToolCard[] = [
 		name: "socat",
 		category: "intranet",
 		aliases: ["端口转发", "中继", "tcp 转发"],
-		purpose: "TCP/UDP 端口转发与中继（不依赖 SSH 的双向盲转发）",
+		purpose: "TCP/UDP 端口转发与中继（自动附加包内 x64 cygwin1.dll 目录运行）",
 		tested: true,
 		runtime: "direct",
+		execMode: "daemon",
+		extraPath: [TOOLS_ROOT + "\\01_AssetScan\\OneForAll\\thirdparty\\massdns\\windows\\x64"],
 		path: TOOLS_ROOT + "\\03_Intranet\\socat\\socat.exe",
 		invocation: "<path> TCP-LISTEN:<本地端口>,fork,reuseaddr TCP:<目标>:<目标端口>",
 		hardRules: [
 			"红线：仅任务书授权范围；fork 模式会持续监听，会话结束必须杀进程",
 			"中继端口避开业务端口；转发链每跳 record_fact 记录",
+			"Windows 下依赖 x64 cygwin1.dll（通过 extraPath 或 cli_exec 自动挂载，勿裸调导致 0xC0000135）",
 		],
 		params: ["TCP-LISTEN: 监听", "fork 多连接", "reuseaddr 端口复用"],
-		installHint: "下载 socat windows 构建放 tools/03_Intranet/socat/",
+		installHint: "需包内 OneForAll\\thirdparty\\massdns\\windows\\x64\\cygwin1.dll 支持或同级放入 cygwin1.dll",
 	},
 	// ------------------------------------------------ intranet · 提权枚举（改良7：权限提升专用工具）
 	{
@@ -579,6 +607,7 @@ export const TOOLBOX: ToolCard[] = [
 		purpose: "网络瑞士军刀（端口监听、反弹 Shell 接收、RAW TCP 数据收发、端口探测）",
 		tested: true,
 		runtime: "direct",
+		allowedExitCodes: [0, 1],
 		path: TOOLS_ROOT + "\\03_Intranet\\nc\\nc64.exe",
 		invocation: "<path> -lvvp <监听端口>；<path> -zv <目标IP> <端口>",
 		hardRules: ["反弹 shell 监听端口避免占用常用业务端口", "会话结束确保关闭常驻监听进程"],

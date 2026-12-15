@@ -10,6 +10,7 @@ import { toMermaid, toMindmap } from "../mermaid.ts";
 import { loadRegistry, renderAllCards } from "../toolbox.ts";
 import { exportGroundTruthJson, exportGroundTruthMarkdown, exportTargetsCsv } from "../exporter.ts";
 import { renderEndpointDetail, renderMatrixView } from "../matrix-view.ts";
+import { globalWorkerPool } from "../worker-pool.ts";
 import { writeReport } from "../report.ts";
 import { cleanupPivotConfigs } from "../pivot-router.ts";
 
@@ -200,6 +201,32 @@ export function registerPixCommands(pi: ExtensionAPI): void {
 		handler: async (_args, ctx) => {
 			console.log(renderMatrixView());
 			ctx.ui.notify("已在终端输出攻击面闭环矩阵看板", "info");
+		},
+	});
+
+	pi.registerCommand("swarm", {
+		description: "查看 PiX-Swarm 主从隔离作战集群槽位与 Worker 执行遥测",
+		handler: async (_args, ctx) => {
+			const metrics = globalWorkerPool.getMetrics();
+			const slots = globalWorkerPool.getAllSlots();
+			const lines = [
+				"==================================================================",
+				"🐝  PiX-Swarm 主从作战集群调度池遥测看板",
+				"==================================================================",
+				`当前并发窗口: ${metrics.maxConcurrency} | 活跃 Worker: ${metrics.activeSlots}/${metrics.totalSlots} | 累计派发: ${metrics.totalDispatched}`,
+				`已结案成功: ${metrics.completedCount} | 失败/熔断: ${metrics.failedCount}`,
+				"------------------------------------------------------------------",
+			];
+			for (const s of slots) {
+				const statusTag = s.status === "running" ? `[RUNNING - ${s.modelTier}]` : `[${s.status.toUpperCase()}]`;
+				lines.push(`• 槽位 ${s.id}: ${statusTag} Worker: ${s.workerId || "空闲"} | 端点: ${s.endpointId || "无"} | 耗时: ${Math.round(s.elapsedMs / 1000)}s | 轮次: ${s.turnCount}`);
+				if (s.status === "running") {
+					lines.push(`  当前动作: ${s.currentAction}`);
+				}
+			}
+			lines.push("==================================================================");
+			console.log(lines.join("\n"));
+			ctx.ui.notify("已在终端输出 PiX-Swarm 集群调度池状态", "info");
 		},
 	});
 

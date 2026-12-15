@@ -6,13 +6,19 @@
 
 基于 [@earendil-works/pi-coding-agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 扩展机制二次开发 · 不改上游一行代码 · 一切皆插件
 
-![PiX v3.8.1](https://img.shields.io/badge/PiX-v3.8.1-10b981?style=flat-square) ![pi 1.1.0](https://img.shields.io/badge/pi-1.1.0-2563eb?style=flat-square) ![pi-web 0.11.0](https://img.shields.io/badge/pi--web-0.11.0-2496ED?style=flat-square) ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white) ![机制验收](https://img.shields.io/badge/机制验收-9组-22c55e?style=flat-square) ![Live Matrix](https://img.shields.io/badge/Live%20Matrix-30142-8b5cf6?style=flat-square) ![工具卡](https://img.shields.io/badge/工具-38%E5%BC%A0%E5%8D%A1-22c55e?style=flat-square) ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
+![PiX v5.0.0](https://img.shields.io/badge/PiX-v5.0.0-10b981?style=flat-square) ![pi 1.5.0](https://img.shields.io/badge/pi-1.5.0-2563eb?style=flat-square) ![pi-web 0.14.1](https://img.shields.io/badge/pi--web-0.14.1-2496ED?style=flat-square) ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white) ![机制验收](https://img.shields.io/badge/机制验收-9组-22c55e?style=flat-square) ![Live Matrix](https://img.shields.io/badge/Live%20Matrix-30142-8b5cf6?style=flat-square) ![工具卡](https://img.shields.io/badge/工具-38%E5%BC%A0%E5%8D%A1-22c55e?style=flat-square) ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
 
 </div>
 
 ---
 
 ## ✨ 特性一览
+
+`v5.0.0` 完成 RunLease 异步执行底座、真实隔离 Pi-Swarm 运行时、双层资产/证据存储与纯 CLI 结构化执行网关全量演进（并延续 `v3.8.1` 全链路脱敏、权限边界与运行健壮性防线）：
+- **RunLease 异步执行与双 Profile 收敛**：新增 `execution-manager.ts`（有界等待转后台 `bg_exec` / `exec_wait` / `exec_kill`、UTF-8/GBK 双解码、跨平台进程树级联终止）与 `runtime-config.ts`（开源安全默认 `public_ci` 脱敏 Profile，支持通过 `PIX_PROFILE=operator` 显式切换本地无遮蔽输出）。
+- **真实隔离 Pi-Swarm 子会话运行时**：新增 `swarm-runtime.ts` 与 `worker-context.ts`，基于 `@earendil-works/pi-coding-agent` 1.5 `createAgentSession` 打造内存级物理隔离 Worker，`AsyncLocalStorage` 精准归属看门狗与并发槽位，遇 `bypassing` 受挫自动触发 `EscalationPromoter` 升档至 `SmartTier` 复测。
+- **双层证据存储与闭环增强**：新增 `asset-store.ts`（正文下沉 `.pix/evidence/` 与跨会话覆盖率继承）、`trace-store.ts`、`plan-store.ts`（DAG 依赖规划）、`tool-search-helper.ts`（`createToolSearchExtension` 延迟激活）与 `intel-tools.ts`；强化 `verifier.ts`（全 HTTP 方法、Header/Body `{{PAYLOAD}}` 与 SOCKS5 跳板透传）、`gate.ts` Finalizer 四维结案门禁、`report-engine.ts` 同根因归并与只读大屏 `:30142` 下钻端点（`/api/artifact`、`/api/traces`、`/api/plan`、`/api/endpoint`）。
+- **纯 CLI 工具结构化网关**：新增 `cli-runner.ts` (`cli_exec`) 与 `guard.ts` 参数级护栏，支持参数数组直启、自动解释器/DLL `PATH` 选择、`scratch` 工作目录隔离、外部可扩展 `PIX_CLI_REGISTRY` 挂载及 `pix-doctor.mjs --probe-tools` 探活。
 
 `v3.8.0` 完成核心扩展层工程模块化与状态机/取证合规基线加固：将原单文件 `extension/index.ts` 按职责拆分为 `hooks/`、`commands/`、`tools/` 与 `mermaid.ts`（递归 TS 编译 + `install.mjs` 部署前类型校验），强制串联 `state.ts` URL 规范化、已终结状态防覆写与证据合规闸门，调整 Nuclei 高中危命中先进入 `escalating`，为 `exporter.ts` 默认开启凭据/响应脱敏，并在 `verifier.ts` 新增可选主动 HTTP 差分探针、`pacing.ts` 耦合速率退避、`live-matrix.ts` 接入 Swarm 只读遥测、`pivot-router.ts` 托管临时配置清理，以及 `.pix/logs/` 运维日志落盘和 `patch-piweb.py --restore` 备份回滚。
 

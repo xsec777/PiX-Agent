@@ -7,9 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	getState,
-	historySummary,
 	persist,
-	readStateSnapshot,
 	resetSectionLines,
 	restoreFromEntries,
 	setHistoryLines,
@@ -18,29 +16,41 @@ import { buildSection } from "../rules.ts";
 import { resetSensors } from "../sensor.ts";
 import { resetMirror } from "../mirror.ts";
 import { flushLiveMatrix } from "../live-matrix.ts";
-import { verifyAntiSlothGate } from "../gate.ts";
+import { verifyFinalizerGate } from "../gate.ts";
 import { toMindmap } from "../mermaid.ts";
+import { globalExecutionManager } from "../execution-manager.ts";
+import { globalProcessCleanupRegistry } from "../cleanup-watchdog.ts";
+import { abortAllWorkerExecutions } from "../worker-context.ts";
+import { applyHostToolSearchPolicy } from "../tool-search-helper.ts";
+import { globalWorkerPool } from "../worker-pool.ts";
+import { globalWatchdogCeiling } from "../watchdog.ts";
+import { globalAdaptiveThrottler } from "../throttler.ts";
+import { globalEscalationPromoter } from "../escalation.ts";
+import { globalADSafetyGate } from "../ad-safety.ts";
+import { resetReconciledResults } from "../worker-result.ts";
+import { availability, loadRegistry } from "../toolbox.ts";
 
 export function registerSessionHooks(pi: ExtensionAPI): void {
 	let nodeCountAtStart = 0;
 	let edgeCountAtStart = 0;
 
 	pi.on("session_start", (event, ctx) => {
+		abortAllWorkerExecutions("会话启动/切换重置在途 Worker");
+		globalExecutionManager.reset();
+		globalWorkerPool.reset();
+		globalWatchdogCeiling.reset();
+		globalAdaptiveThrottler.reset();
+		globalEscalationPromoter.reset();
+		globalADSafetyGate.reset();
+		resetReconciledResults();
 		resetSectionLines();
 		resetSensors();
 		resetMirror();
 		const entries = ctx.sessionManager.getEntries() as unknown[];
 		const { restored, migrated } = restoreFromEntries(pi, entries);
-		let historyNote = "";
-		if (!restored && !migrated) {
-			try {
-				const snap = readStateSnapshot();
-				if (snap && snap.state.nodes.length > 0) {
-					setHistoryLines([historySummary(snap)]);
-					historyNote = ` · 检测到历史画板（${snap.savedAt.slice(0, 16).replace("T", " ")} 保存，${snap.state.nodes.length} 节点）——已注入摘要，可沿其继续`;
-				}
-			} catch {}
-		}
+		applyHostToolSearchPolicy(pi);
+		// 新会话默认不自动注入上一会话的旧历史资产，保持新会话纯净空白
+		setHistoryLines([]);
 		const st0 = getState();
 		st0.sessionStartedAt = Date.now();
 		persist(pi);
@@ -53,34 +63,40 @@ export function registerSessionHooks(pi: ExtensionAPI): void {
 				` · 模式=${state.mode} · 节奏=${state.adaptive ? "自适应" : "固定"} ${state.baseIntervalMs / 1000}s` +
 				` · 节点=${state.nodes.length} · 边=${state.edges.length}` +
 				`${state.auth ? ` · 授权=${state.auth.targets.length} 项` : ""}` +
-				`${state.task ? ` · 任务书=${state.task.title}` : ""}${historyNote}`,
+				`${state.task ? ` · 任务书=${state.task.title}` : ""}`,
 			"info",
 		);
-		if (!restored && state.nodes.length === 0 && !state.auth && !state.task && !historyNote) {
+		if (!restored && state.nodes.length === 0 && !state.auth && !state.task) {
+			const healthyCount = loadRegistry().filter((c) => availability(c).available).length;
 			ctx.ui.notify(
-				"上手三步：①设置→模型 填 API Key（未配）②/ 查看命令（/auth 登记授权、/task 任务书、/pix 总览）③直接对话开工。\n工具箱：toolbox({action:'list'}) 查 38 款内置 CLI 工具；/pix export 导出画板超图。",
+				`上手三步：①设置→模型 填 API Key（未配）②/ 查看命令（/auth 登记授权、/task 任务书、/pix 总览）③直接对话开工。\n工具箱：cli_exec(tool, args) 直调 ${healthyCount} 款可用纯 CLI 工具（toolbox list/search 可查清单）；/pix export 导出画板超图。`,
 				"info",
 			);
 		}
 	});
 
-	const registerSettleHook = pi.on as unknown as (
-		eventName: string,
-		handler: () => Promise<{ continue: true; entries: { customType: string; text: string }[] } | void>,
-	) => void;
-	registerSettleHook.call(pi, "agent_before_settle", async () => {
-		const verdict = verifyAntiSlothGate();
+	pi.on("agent_before_settle", async () => {
+		const verdict = verifyFinalizerGate(process.cwd());
 		if (verdict.blocked) {
 			return {
 				continue: true,
 				entries: [
 					{
+						type: "custom_message",
 						customType: "system_intervention",
-						text: verdict.message,
+						content: verdict.message,
+						display: true,
 					},
 				],
 			};
 		}
+		return undefined;
+	});
+
+	pi.on("session_shutdown", async () => {
+		abortAllWorkerExecutions("PiX session_shutdown");
+		await globalExecutionManager.sealAndWaitAll(3000);
+		globalProcessCleanupRegistry.executeAllCleanup();
 	});
 
 	pi.on("agent_end", async () => {

@@ -2,10 +2,13 @@
  * tools/endpoint-tools.ts — Web/API 接口台账、导出、石碑切片、主动复测与变异引擎工具集
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
 	getAllEndpoints,
+	getEndpointDetail,
 	persist,
 	recordEndpoint,
 	updateEndpointStatus,
@@ -16,8 +19,9 @@ import { verifyL4Falsification } from "../gate.ts";
 import { globalEscalationPromoter } from "../escalation.ts";
 import { exportGroundTruthJson, exportGroundTruthMarkdown, exportTargetsCsv } from "../exporter.ts";
 import { readArtifactSlice } from "../artifacts.ts";
-import { evaluateDifferential, executeDifferentialProbe } from "../verifier.ts";
+import { evaluateDifferential, executeDifferentialProbe, type ProbeHttpMethod } from "../verifier.ts";
 import { generateMutations } from "../mutator.ts";
+import { ingestApiReconCapture } from "../sniffer.ts";
 
 export function registerEndpointTools(pi: ExtensionAPI): void {
 	pi.registerTool({
@@ -116,7 +120,7 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 			emitMatrixUpdate("update_endpoint");
 			const escDecision = globalEscalationPromoter.evaluateEscalation(ep);
 			const escNote = escDecision.shouldEscalate
-				? `\n⬆️ [SmartTier 升档建议] ${escDecision.reason}`
+				? `\n⬆️ [SmartTier 升档建议] ${escDecision.reason}（建议指派旗舰模型接管深度变异）`
 				: "";
 			return {
 				content: [
@@ -133,8 +137,7 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "export_facts",
 		label: "导出客观事实底表",
-		description:
-			"一键冻结并导出超图全量客观事实底表（支持 format='json' 导出机器可读高保真数据，format='csv' 导出 targets.csv，或 format='md' 导出表格化事实）。供填入任何报告模板或喂给下游工具。",
+		description: "一键将已确认的资产拓扑、凭据、端点状态机与漏洞原始请求响应包导出为独立的结构化事实底表（JSON / Markdown / targets.csv），解耦数据收集与报告格式。",
 		parameters: Type.Object({
 			format: Type.Optional(Type.Union([Type.Literal("json"), Type.Literal("md"), Type.Literal("csv")], { description: "导出格式，默认 json" })),
 		}),
@@ -175,9 +178,9 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 			offset: Type.Optional(Type.Integer({ description: "起始行号（从 0 开始），默认 0" })),
 			limit: Type.Optional(Type.Integer({ description: "读取行数（默认 50，最大 200）" })),
 		}),
-		async execute(_toolCallId, params): Promise<AgentToolResult<any>> {
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<any>> {
 			try {
-				const res = readArtifactSlice(params.artifactPath, params.offset ?? 0, Math.min(params.limit ?? 50, 200));
+				const res = readArtifactSlice(params.artifactPath, params.offset ?? 0, Math.min(params.limit ?? 50, 200), ctx?.cwd);
 				return {
 					content: [
 						{
@@ -200,10 +203,22 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 		name: "verify_finding",
 		label: "二次差分自动复测校验",
 		description:
-			"当怀疑存在 SQL 注入、未授权越权或逻辑绕过时，支持两种模式：1) 传入两次真假探针响应做机械差分；2) 省略响应字段时直接主动发送 HTTP 双探针实测并返回客观差分结果，杜绝模型幻觉。",
+			"当怀疑存在 SQL 注入、未授权越权或逻辑绕过时，支持两种模式：1) 传入两次真假探针响应做机械差分；2) 省略响应字段时直接主动发送 HTTP 双探针实测（支持 Header/Cookie/Body {{PAYLOAD}} 占位符及 SOCKS5 跳板自动透传）并返回客观差分结果，杜绝模型幻觉。",
 		parameters: Type.Object({
 			targetUrl: Type.String({ description: "测试目标完整 URL（支持 {{PAYLOAD}} 占位符）" }),
-			method: Type.Optional(Type.Union([Type.Literal("GET"), Type.Literal("POST")], { description: "HTTP 方法，默认 GET" })),
+			method: Type.Optional(
+				Type.Union(
+					[
+						Type.Literal("GET"),
+						Type.Literal("POST"),
+						Type.Literal("PUT"),
+						Type.Literal("PATCH"),
+						Type.Literal("DELETE"),
+						Type.Literal("HEAD"),
+					],
+					{ description: "HTTP 方法，默认 GET" },
+				),
+			),
 			vulnType: Type.Union(
 				[
 					Type.Literal("sqli_boolean"),
@@ -222,16 +237,20 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 			falseStatus: Type.Optional(Type.Integer({ description: "假探针返回的 HTTP 状态码" })),
 			falseBody: Type.Optional(Type.String({ description: "假探针返回的响应体内容" })),
 			falseTimeMs: Type.Optional(Type.Integer({ description: "假探针耗时毫秒数" })),
-			bodyTemplate: Type.Optional(Type.String({ description: "POST 模板（支持 {{PAYLOAD}} 占位符）" })),
+			headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "可选自定义请求头（值支持 {{PAYLOAD}} 占位符，如 Cookie / X-Forwarded-For）" })),
+			bodyTemplate: Type.Optional(Type.String({ description: "POST/PUT/PATCH 模板（支持 JSON/表单与 {{PAYLOAD}} 占位符）" })),
+			socksProxy: Type.Optional(Type.String({ description: "可选显式 SOCKS5 代理（如 socks5://127.0.0.1:1080），省略时自动匹配活跃跳板" })),
 		}),
 		async execute(_toolCallId, params): Promise<AgentToolResult<any>> {
 			const probe = {
 				targetUrl: params.targetUrl,
-				method: params.method as "GET" | "POST" | undefined,
+				method: params.method as ProbeHttpMethod | undefined,
 				vulnType: params.vulnType as any,
 				truePayload: params.truePayload,
 				falsePayload: params.falsePayload,
+				headers: params.headers,
 				bodyTemplate: params.bodyTemplate,
+				socksProxy: params.socksProxy,
 			};
 			const verdict =
 				params.trueStatus !== undefined
@@ -311,6 +330,147 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 					},
 				],
 				details: { count: list.length, mutations: list },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "retest_finding",
+		label: "复测历史漏洞并更新状态",
+		description:
+			"针对历史 confirmed/bypassing 端点执行主动二次差分复测，核实漏洞是否依然可复现或已被修复，并自动更新端点台账与测试履历。",
+		parameters: Type.Object({
+			idOrUrl: Type.String({ description: "端点 ID（如 ep_1）或完整 URL" }),
+			truePayload: Type.String({ description: "复测使用的真探针载荷" }),
+			falsePayload: Type.Optional(Type.String({ description: "复测使用的假探针载荷" })),
+			vulnType: Type.Optional(
+				Type.Union([
+					Type.Literal("sqli_boolean"),
+					Type.Literal("sqli_time"),
+					Type.Literal("auth_bypass"),
+					Type.Literal("idor"),
+					Type.Literal("generic"),
+				]),
+			),
+			method: Type.Optional(
+				Type.Union([
+					Type.Literal("GET"),
+					Type.Literal("POST"),
+					Type.Literal("PUT"),
+					Type.Literal("PATCH"),
+					Type.Literal("DELETE"),
+					Type.Literal("HEAD"),
+				]),
+			),
+			headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+			bodyTemplate: Type.Optional(Type.String()),
+			socksProxy: Type.Optional(Type.String()),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<any>> {
+			const existing = getEndpointDetail(params.idOrUrl, ctx.cwd);
+			if (!existing) {
+				return {
+					content: [{ type: "text", text: `未找到端点「${params.idOrUrl}」，请先通过 record_endpoint 入账后再复测。` }],
+					details: { found: false },
+				};
+			}
+
+			const method = (params.method || existing.method || "GET") as ProbeHttpMethod;
+			const verdict = await executeDifferentialProbe({
+				targetUrl: existing.url,
+				method,
+				vulnType: (params.vulnType as any) || "generic",
+				truePayload: params.truePayload,
+				falsePayload: params.falsePayload,
+				headers: params.headers,
+				bodyTemplate: params.bodyTemplate,
+				socksProxy: params.socksProxy,
+			});
+
+			const nextStatus: EndpointStatus =
+				verdict.verdict === "confirmed"
+					? "confirmed"
+					: verdict.verdict === "rejected"
+						? "rejected"
+						: "bypassing";
+
+			const updated = updateEndpointStatus(existing.id, nextStatus, {
+				vuln: verdict.verdict === "confirmed" ? existing.vulnerabilities?.[0] || "Retested Confirmed Vulnerability" : undefined,
+				action: `retest_finding 复测 (${verdict.verdict})`,
+				evidenceRequest: verdict.evidenceRequest,
+				evidenceResponse: verdict.evidenceResponse,
+				diffSignature: verdict.diffSignature || (verdict.verdict === "rejected" ? "RetestFixed" : undefined),
+			});
+
+			persist(pi);
+			emitMatrixUpdate("retest_finding");
+
+			return {
+				content: [
+					{
+						type: "text",
+						text:
+							`🔁 [retest_finding 复测完成] 端点 ${existing.id} (${method} ${existing.url})\n` +
+							`- 复测判定: ${verdict.verdict.toUpperCase()} -> 台账流转至 [${updated?.status ?? nextStatus}]\n` +
+							`- 摘要: ${verdict.summary}`,
+					},
+				],
+				details: { verdict, endpointId: existing.id, newStatus: updated?.status ?? nextStatus },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "import_api_recon",
+		label: "批量导入 SPA API 测绘结果",
+		description:
+			"直接导入 api-recon 三门中和录制产出的 site_map.json 或 api_merged.txt（支持传文件路径 filePath 或内联内容 rawContent），自动过滤静态资源并批量写入 EndpointLedger 待测状态机。",
+		parameters: Type.Object({
+			filePath: Type.Optional(Type.String({ description: "site_map.json 或 api_merged.txt 路径（相对工作区或绝对路径）" })),
+			rawContent: Type.Optional(Type.String({ description: "若不读文件，可直接传入 JSON 或文本内容" })),
+			baseUrl: Type.Optional(Type.String({ description: "相对路径补全基准 URL，如 https://app.target.com" })),
+			source: Type.Optional(Type.String({ description: "来源标记，默认 api-recon" })),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<any>> {
+			let rawContent = params.rawContent || "";
+			if (!rawContent && params.filePath) {
+				const fullPath =
+					params.filePath.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(params.filePath)
+						? params.filePath
+						: join(ctx.cwd, params.filePath);
+				if (!existsSync(fullPath)) {
+					return {
+						content: [{ type: "text", text: `捕获文件不存在: ${params.filePath}` }],
+						details: { importedCount: 0 },
+					};
+				}
+				rawContent = readFileSync(fullPath, "utf8");
+			}
+			if (!rawContent.trim()) {
+				return {
+					content: [{ type: "text", text: "请提供 filePath 或 non-empty rawContent。" }],
+					details: { importedCount: 0 },
+				};
+			}
+
+			const res = ingestApiReconCapture({
+				rawContent,
+				baseUrl: params.baseUrl,
+				source: params.source,
+			});
+			persist(pi);
+			emitMatrixUpdate("import_api_recon");
+
+			return {
+				content: [
+					{
+						type: "text",
+						text:
+							`✅ [api-recon 批量灌库完成] 新增端点 ${res.importedCount} 个、更新已存在端点 ${res.updatedCount} 个（过滤静态/无效 ${res.skippedCount} 条）。\n` +
+							`已写入 EndpointLedger 状态机，请调用 dispatch_workers 或 spawn_worker 开始逐条闭环测试！`,
+					},
+				],
+				details: res,
 			};
 		},
 	});

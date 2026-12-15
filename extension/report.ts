@@ -15,6 +15,7 @@ import { assembleDataPlaneReport } from "./report-engine.ts";
 import { generateExecutiveSummary } from "./executive-summary.ts";
 import { sanitizeUrl } from "./redaction.ts";
 import { sanitizeEvidenceText } from "./pii-masker.ts";
+import { shouldMaskByDefault } from "./runtime-config.ts";
 
 interface ReportSnapshot {
 	generatedAt: string;
@@ -27,7 +28,7 @@ interface ReportSnapshot {
 }
 
 const clean = (t: string) =>
-	sanitizeEvidenceText(t).replace(/[|`]/g, "/").replace(/\s*\n+\s*/g, " ").trim();
+	(shouldMaskByDefault() ? sanitizeEvidenceText(t) : t).replace(/[|`]/g, "/").replace(/\s*\n+\s*/g, " ").trim();
 
 /** 漏洞相关子图：finding 节点 + 沿边可达的相邻节点（1~2 跳） */
 function subgraphFor(finding: Node, snap: ReportSnapshot): { nodes: Node[]; edges: Edge[] } {
@@ -92,16 +93,17 @@ function machineLine(finding: Node, snap: ReportSnapshot): string {
 
 export function renderReport(): string {
 	const state = getState();
+	const mask = shouldMaskByDefault();
 	const snap: ReportSnapshot = {
 		generatedAt: new Date().toLocaleString(),
 		mode: state.mode,
 		auth: state.auth
 			? {
-					targets: state.auth.targets.map((t) => sanitizeUrl(t)),
-					source: sanitizeEvidenceText(state.auth.source),
+					targets: mask ? state.auth.targets.map((t) => sanitizeUrl(t)) : state.auth.targets,
+					source: mask ? sanitizeEvidenceText(state.auth.source) : state.auth.source,
 			  }
 			: undefined,
-		task: state.task ? { title: sanitizeEvidenceText(state.task.title) } : undefined,
+		task: state.task ? { title: mask ? sanitizeEvidenceText(state.task.title) : state.task.title } : undefined,
 		nodes: state.nodes,
 		edges: state.edges,
 		failureCounts: state.failureCounts,

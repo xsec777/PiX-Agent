@@ -15,6 +15,9 @@ import { registerGraphTools } from "./tools/graph-tools.ts";
 import { registerReconPivotTools } from "./tools/recon-pivot-tools.ts";
 import { registerEndpointTools } from "./tools/endpoint-tools.ts";
 import { registerCredScopeTools } from "./tools/cred-scope-tools.ts";
+import { registerSwarmTools } from "./tools/swarm-tools.ts";
+import { registerExecTools } from "./tools/exec-tools.ts";
+import { registerIntelTools } from "./tools/intel-tools.ts";
 
 export default function (pi: ExtensionAPI): void {
 	registerSessionHooks(pi);
@@ -24,4 +27,7 @@ export default function (pi: ExtensionAPI): void {
 	registerReconPivotTools(pi);
 	registerEndpointTools(pi);
 	registerCredScopeTools(pi);
+	registerSwarmTools(pi);
+	registerExecTools(pi);
+	registerIntelTools(pi);
 }

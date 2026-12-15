@@ -1,5 +1,20 @@
 # Changelog
 
+## 5.0.0（2026-12-15）— RunLease 异步底座、Pi-Swarm 运行时、双层证据存储与纯 CLI 结构化网关
+
+- **Phase 1 — RunLease 异步执行底座与双 Profile 配置收敛**：
+  - 新增 `execution-manager.ts` 与 `tools/exec-tools.ts`（`bg_exec` / `exec_status` / `exec_wait` / `exec_kill` / `exec_list`），支持有界等待自动转后台、头尾有界输出缓冲、UTF-8/GBK 双解码、规范化产物石碑归档及 RunLease 跨平台进程树级联清理（`cleanup-watchdog.ts` 新增 `isProcessAlive` / `killProcessTree` / `ProcessTreeCleanupRegistry`）。
+  - 新增 `runtime-config.ts` 统一配置与 Profile 控制，开源默认启用安全脱敏模式 `public_ci`（全链路掩码凭据、Token 与 PII），支持通过 `PIX_PROFILE=operator` 或 `pix-config.json` 按需显式切换本地无遮蔽输出。
+- **Phase 2 — 真实隔离 Pi-Swarm 子会话运行时**：
+  - 新增 `swarm-runtime.ts` 与 `worker-context.ts`，基于 `@earendil-works/pi-coding-agent` 1.5 `createAgentSession` 实现物理隔离的内存级 Worker 子会话、`AsyncLocalStorage` 并发归属跟踪、`WorkerPool`/`HostMutex`/`AdaptiveThrottler` 并发协调以及 `bypassing` 受挫自动升档至 `SmartTier` 复测。
+  - 新增 `tools/swarm-tools.ts`（`spawn_worker`、`dispatch_workers`、`worker_submit`）及 `/swarm` 调度面板命令，延续 `cred-scope-tools.ts` 单目标只读边界。
+- **Phase 3 & Phase 4 — 双层存储、轨迹检索与全维收口增强**：
+  - 新增 `asset-store.ts`、`trace-store.ts`、`plan-store.ts`、`tool-search-helper.ts` 与 `tools/intel-tools.ts`（`get_endpoint_detail`、`inherit_assets`、`search_traces`、`manage_plan`），实现 `.pix/evidence/` 正文索引分离、DAG 跨轮攻击规划与 `createToolSearchExtension` 按需激活工具；`artifacts.ts` 增加工作区沙箱路径防穿越校验。
+  - 升级 `verifier.ts` 与 `tools/endpoint-tools.ts` 支持全 HTTP 方法、Header/Body `{{PAYLOAD}}` 注入、SOCKS5 跳板隧道透传与 `retest_finding` 复测；升级 `gate.ts` 四维 Finalizer 结案门禁、`sniffer.ts` 批量解析与 `import_api_recon`、`report-engine.ts` 同根因归并总览及 `matrix-server.mjs` 只读下钻接口。
+- **纯 CLI 结构化执行网关与全面脱敏发布**：
+  - 新增 `cli-runner.ts`（`cli_exec` 结构化参数数组执行、自动解释器/DLL 环境加载与 `scratch` 目录隔离）及 `guard.ts` 工具级参数红线护栏，扩展 `toolbox.ts` 支持可配置 `PIX_CLI_REGISTRY` 外部注册表，新增 `scripts/pix-doctor.mjs --probe-tools` 无头探活。
+  - 彻底清理本机私有盘符路径、内网/特定目标标识及私有技能文件，保留 `v3.8.1` 全链路脱敏与权限防线并完成 32 项全量离线 CI 回归校验。
+
 ## 3.8.1（2026-12-01）— 运行时健壮性加固与运维脚本异常防呆
 
 - 扩展核心稳定性加固：

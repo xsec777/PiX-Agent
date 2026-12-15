@@ -14,6 +14,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { maskSecretValue, sanitizeUrl } from "./redaction.ts";
 import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
+import { shouldMaskByDefault } from "./runtime-config.ts";
+import { hydrateEndpointDetail } from "./asset-store.ts";
 import {
 	getState,
 	getAllHosts,
@@ -84,11 +86,12 @@ function sanitizeEndpointForExport(ep: EndpointNode): EndpointNode {
  * 提取全量不可篡改的事实快照对象 (Ground Truth Object)
  */
 export function buildGroundTruth(options: { maskSecrets?: boolean } = {}): GroundTruthData {
-	const maskSecrets = options.maskSecrets !== false;
+	const maskSecrets = options.maskSecrets ?? shouldMaskByDefault();
 	const state = getState();
 	const findings = state.nodes.filter((n) => n.type === "finding" && n.status === "confirmed");
 	const credentials = getAllCredentials().map((c) => (maskSecrets ? { ...c, value: maskSecretValue(c.value) } : { ...c }));
-	const endpoints = getAllEndpoints().map((ep) => (maskSecrets ? sanitizeEndpointForExport(ep) : ep));
+	const hydratedEndpoints = getAllEndpoints().map((ep) => hydrateEndpointDetail(ep));
+	const endpoints = hydratedEndpoints.map((ep) => (maskSecrets ? sanitizeEndpointForExport(ep) : ep));
 	const hosts = getAllHosts().map((h) =>
 		maskSecrets && h.compromiseVector ? { ...h, compromiseVector: sanitizeEvidenceText(h.compromiseVector) } : h,
 	);
@@ -148,8 +151,9 @@ export function exportGroundTruthJson(options: { maskSecrets?: boolean } = {}): 
 /**
  * 导出纯事实维度的 Markdown 底表 (pix-facts-<ts>.md)
  */
-export function exportGroundTruthMarkdown(): { file: string; text: string } {
-	const data = buildGroundTruth();
+export function exportGroundTruthMarkdown(options: { maskSecrets?: boolean } = {}): { file: string; text: string } {
+	const maskSecrets = options.maskSecrets ?? shouldMaskByDefault();
+	const data = buildGroundTruth({ maskSecrets });
 	const L: string[] = [];
 
 	L.push(`# PiX 渗透攻防事实底表 (Ground Truth Snapshot)`);
@@ -277,32 +281,33 @@ function csvCell(value: unknown): string {
 	return `"${text.replace(/"/g, '""')}"`;
 }
 
-export function exportTargetsCsv(): { file: string; text: string; count: number } {
+export function exportTargetsCsv(options: { maskSecrets?: boolean } = {}): { file: string; text: string; count: number } {
+	const maskSecrets = options.maskSecrets ?? shouldMaskByDefault();
 	const endpoints = getAllEndpoints();
 	const L: string[] = [];
 	L.push("EndpointID,Host,Port,Protocol,Method,URL,Params,Status,TestedTimes,FailureStreak,Vulnerabilities,LastTestedAt");
 
 	for (const ep of endpoints) {
-		const safeUrl = sanitizeUrl(ep.url);
+		const targetUrl = maskSecrets ? sanitizeUrl(ep.url) : ep.url;
 		let host = "unknown";
 		let port = "80";
 		let proto = "http";
 		try {
-			const u = new URL(safeUrl);
+			const u = new URL(targetUrl);
 			host = u.hostname;
 			port = u.port || (u.protocol === "https:" ? "443" : "80");
 			proto = u.protocol.replace(":", "");
 		} catch {}
 
 		const paramsStr = (ep.params || []).join(";");
-		const vulnsStr = (ep.vulnerabilities || []).map((v) => sanitizeEvidenceText(v)).join(";");
+		const vulnsStr = (ep.vulnerabilities || []).map((v) => (maskSecrets ? sanitizeEvidenceText(v) : v)).join(";");
 		L.push([
 			csvCell(ep.id),
 			csvCell(host),
 			csvCell(port),
 			csvCell(proto),
 			csvCell(ep.method),
-			csvCell(safeUrl),
+			csvCell(targetUrl),
 			csvCell(paramsStr),
 			csvCell(ep.status),
 			String(ep.testedTimes ?? 0),

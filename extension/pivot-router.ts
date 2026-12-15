@@ -19,7 +19,13 @@ import { TOOLS_ROOT } from "./toolbox-data.ts";
 import { CleanupRegistry, type CleanupSummary } from "./cleanup-watchdog.ts";
 
 const EXT_DIR = dirname(fileURLToPath(import.meta.url));
-const PROXYCHAINS_EXE = join(TOOLS_ROOT, "03_Intranet", "proxychains", "proxychains4.exe");
+export function resolveProxychainsExecutable(toolsRoot = TOOLS_ROOT): string {
+	const dir = join(toolsRoot, "03_Intranet", "proxychains");
+	const preferred = join(dir, "proxychains_win32_x64.exe");
+	if (existsSync(preferred)) return preferred;
+	return join(dir, "proxychains4.exe");
+}
+export const PROXYCHAINS_EXE = resolveProxychainsExecutable();
 let pivotCleanupRegistry: CleanupRegistry | null = null;
 
 export function getPivotCleanupRegistry(): CleanupRegistry {

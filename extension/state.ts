@@ -14,6 +14,19 @@ import { readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { maskSecretValue, redactEvidenceRequest, sanitizeUrl } from "./redaction.ts";
 import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
+import { shouldMaskByDefault } from "./runtime-config.ts";
+import {
+	compactEndpointForIndex,
+	computeWorkspaceCoverage,
+	hydrateEndpointDetail,
+	loadEndpointEvidence,
+	normalizeEndpointUrlKey,
+	offloadEndpointEvidence,
+	readWorkspaceAssets,
+	syncWorkspaceAssets,
+	type WorkspaceCoverageReport,
+} from "./asset-store.ts";
+import type { AttackPlanStep } from "./plan-store.ts";
 
 const STATE_TYPE = "pix-state";
 /** 旧版（pentest-state）的 customType，仅用于旧会话读回迁移 */
@@ -150,6 +163,7 @@ export interface EndpointNode {
 	evidenceRequest?: string;      // 原始复现 HTTP 请求包 (Raw HTTP Request)
 	evidenceResponse?: string;     // 关键差分响应片段 (Response Snippet)
 	diffSignature?: string;        // 差分特征标识 (如 Status/Length/Keyword Diff)
+	evidenceFile?: string;         // 分离存储的完整证据路径 (.pix/evidence/<id>.json)
 	failureStreak: number;         // 连续失败计数器
 	escalationLevel: number;       // 当前变异深度 (0-4)
 	testHistory: TestRecord[];     // 测试履历全生命周期追踪
@@ -194,6 +208,7 @@ interface PixState {
 		sessions: PivotSessionNode[];
 		credentials: CredentialNode[];
 		endpoints: EndpointNode[];
+		attackPlan?: AttackPlanStep[];
 	}
 
 // ---------------------------------------------------------------------------
@@ -227,11 +242,18 @@ function freshState(): PixState {
 			sessions: [],
 			credentials: [],
 			endpoints: [],
+			attackPlan: [],
 		};
 }
 
 export function getState(): PixState {
 	return state;
+}
+
+/** 重置内存会话状态为全新空白会话（供新会话切换或测试用） */
+export function resetState(newMode?: Mode): void {
+	state = freshState();
+	if (newMode) setMode(newMode);
 }
 
 /** 切换模式：同步基准间隔并返回（persist 由调用方决定） */
@@ -246,13 +268,38 @@ export function pushResult(ok: boolean): void {
 	if (state.recentResults.length > ADAPTIVE_WINDOW) state.recentResults.shift();
 }
 
+/** 构建紧凑化只读状态副本：将大体积 HTTP 报文/历史拆出到 `.pix/evidence/`，同步更新工作区资产真值库 */
+function buildCompactedStateForPersistence(cwd = process.cwd()): PixState {
+	const baseState = shouldMaskByDefault() ? sanitizeSnapshotState(state) : state;
+	const compactEndpoints = (baseState.endpoints ?? []).map((ep) => compactEndpointForIndex(ep, cwd));
+	syncWorkspaceAssets(
+		{
+			hosts: baseState.hosts,
+			sessions: baseState.sessions,
+			credentials: baseState.credentials,
+			endpoints: baseState.endpoints ?? [],
+		},
+		cwd,
+	);
+	return {
+		...baseState,
+		endpoints: compactEndpoints,
+		attackPlan: baseState.attackPlan ?? [],
+	};
+}
+
 /** 写入会话（append-only；Pi 保证落盘）+
- *  双写 cwd/pix-state.json（原子写）——跨会话知识继承（超时重跑/次日续做不再从零） */
+ *  双写 cwd/pix-state.json（原子写）——索引与证据正文分离，跨会话不膨胀 */
 export function persist(pi: ExtensionAPI): void {
-	const safeSnapshot = sanitizeSnapshotState(state);
-	pi.appendEntry(STATE_TYPE, safeSnapshot);
+	let compacted: PixState;
 	try {
-		writeStateSnapshot(safeSnapshot);
+		compacted = buildCompactedStateForPersistence(process.cwd());
+	} catch {
+		compacted = shouldMaskByDefault() ? sanitizeSnapshotState(state) : state;
+	}
+	pi.appendEntry(STATE_TYPE, compacted);
+	try {
+		writeStateSnapshot(compacted);
 	} catch {
 		// cwd 存档失败静默（会话内持久化仍可用）
 	}
@@ -319,11 +366,11 @@ function sanitizeSnapshotState(s: PixState): PixState {
 	};
 }
 
-function writeStateSnapshot(safeState: PixState = sanitizeSnapshotState(state)): void {
-	const cwd = process.cwd();
+export function writeStateSnapshot(snapshotState?: PixState, cwd = process.cwd()): void {
+	const effectiveState = snapshotState ?? buildCompactedStateForPersistence(cwd);
 	const file = join(cwd, "pix-state.json");
 	const tmp = join(cwd, `pix-state.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
-	const payload = JSON.stringify({ savedAt: new Date().toISOString(), state: safeState }, null, 2);
+	const payload = JSON.stringify({ savedAt: new Date().toISOString(), state: effectiveState }, null, 2);
 	try {
 		writeFileSync(tmp, payload, "utf8");
 		renameSync(tmp, file);
@@ -409,6 +456,7 @@ export function restoreFromEntries(pi: ExtensionAPI, entries: unknown[]): { rest
 			}
 		}
 	}
+	resetState();
 	return { restored: false, migrated: false };
 }
 
@@ -438,6 +486,7 @@ function asState(data: unknown): PixState | undefined {
 					testHistory: Array.isArray(e.testHistory) ? e.testHistory : [],
 				}))
 			: [],
+		attackPlan: Array.isArray(d.attackPlan) ? d.attackPlan : [],
 	};
 		if (d.auth && Array.isArray(d.auth.targets)) restored.auth = d.auth;
 		if (d.task && typeof d.task.content === "string") restored.task = d.task;
@@ -504,7 +553,10 @@ export function updateNodeStatus(
 	const node = state.nodes.find((n) => n.id === id);
 	if (!node) return undefined;
 	node.status = status;
-	if (note) node.detail = `${node.detail ? node.detail + "\n" : ""}[${status}] ${sanitizeEvidenceText(note)}`;
+	if (note) {
+		const safeNote = shouldMaskByDefault() ? sanitizeEvidenceText(note) : note;
+		node.detail = `${node.detail ? node.detail + "\n" : ""}[${status}] ${safeNote}`;
+	}
 	if (node.type === "hypothesis" && status === "confirmed") pushResult(true);
 	// 发现坐实是最强成功信号，同样计入节奏窗口
 	if (node.type === "finding" && status === "confirmed") pushResult(true);
@@ -758,7 +810,9 @@ export function recordCredential(cred: {
 			type: "finding",
 			label,
 			tags: ["credential", cred.type, node.privilegeScope],
-			detail: `来源: ${cred.originHostId} | 值: ${cred.value.slice(0, 4)}***`,
+			detail: shouldMaskByDefault()
+				? `来源: ${cred.originHostId} | 值: ${cred.value.slice(0, 4)}***`
+				: `来源: ${cred.originHostId} | 值: ${cred.value}`,
 			createdAt: new Date().toISOString(),
 		});
 		if (cred.originHostId && state.nodes.some((n) => n.id === cred.originHostId)) {
@@ -806,23 +860,7 @@ function ipToInt(ip: string): number {
 
 /** 归一化端点 URL 用于严格去重（剔除默认端口、hash 并排序查询参数） */
 export function normalizeEndpointUrl(rawUrl: string): string {
-	const trimmed = rawUrl.trim();
-	if (!/^https?:\/\//i.test(trimmed)) return trimmed;
-	try {
-		const u = new URL(trimmed);
-		u.hash = "";
-		if ((u.protocol === "http:" && u.port === "80") || (u.protocol === "https:" && u.port === "443")) {
-			u.port = "";
-		}
-		if (Array.from(u.searchParams.keys()).length > 1) {
-			const sorted = Array.from(u.searchParams.entries()).sort(([a], [b]) => a.localeCompare(b));
-			u.search = "";
-			for (const [k, v] of sorted) u.searchParams.append(k, v);
-		}
-		return u.toString();
-	} catch {
-		return trimmed;
-	}
+	return normalizeEndpointUrlKey(rawUrl);
 }
 
 function nextEndpointId(): string {
@@ -903,9 +941,10 @@ export function recordEndpoint(params: {
 		if (!ep) return null;
 
 		const opts: UpdateEndpointOptions = typeof options === "string" ? { vuln: options } : options || {};
-		const cleanReq = opts.evidenceRequest ? redactEvidenceRequest(opts.evidenceRequest) : undefined;
-		const cleanResp = opts.evidenceResponse ? runResponseHygieneGate(opts.evidenceResponse).sanitized : undefined;
-		const cleanDiff = opts.diffSignature ? sanitizeEvidenceText(opts.diffSignature) : undefined;
+		const mask = shouldMaskByDefault();
+		const cleanReq = opts.evidenceRequest ? (mask ? redactEvidenceRequest(opts.evidenceRequest) : opts.evidenceRequest) : undefined;
+		const cleanResp = opts.evidenceResponse ? (mask ? runResponseHygieneGate(opts.evidenceResponse).sanitized : opts.evidenceResponse) : undefined;
+		const cleanDiff = opts.diffSignature ? (mask ? sanitizeEvidenceText(opts.diffSignature) : opts.diffSignature) : undefined;
 
 		ep.status = status;
 		ep.testedTimes = (ep.testedTimes || 0) + 1;
@@ -937,11 +976,160 @@ export function recordEndpoint(params: {
 			status,
 			requestSnippet: cleanReq ? cleanReq.slice(0, 300) : undefined,
 			responseSnippet: cleanResp ? cleanResp.slice(0, 300) : undefined,
-			diffCharacteristic: opts.diffSignature || opts.vuln,
+			diffCharacteristic: cleanDiff || opts.vuln,
 			escalationLevel: ep.escalationLevel,
 		});
 
+		try {
+			offloadEndpointEvidence(ep, process.cwd());
+		} catch {}
+
 		return ep;
+	}
+
+	/** 按需加载端点的完整 HTTP 证据请求/响应与全部 testHistory（无损还原分片存储） */
+	export function getEndpointDetail(idOrUrl: string, cwd = process.cwd()): EndpointNode | null {
+		state.endpoints ??= [];
+		const normalizedTarget = normalizeEndpointUrl(idOrUrl);
+		const mem = state.endpoints.find(
+			(e) => e.id === idOrUrl || e.url === idOrUrl || normalizeEndpointUrl(e.url) === normalizedTarget,
+		);
+		if (mem) {
+			return hydrateEndpointDetail(mem, cwd);
+		}
+		const diskEv = loadEndpointEvidence(idOrUrl, cwd);
+		if (!diskEv) return null;
+		return {
+			id: diskEv.endpointId,
+			url: diskEv.url,
+			method: diskEv.method,
+			status: diskEv.status,
+			vulnerabilities: diskEv.vulnerabilities,
+			testedTimes: diskEv.testHistory.length,
+			evidenceRequest: diskEv.evidenceRequest,
+			evidenceResponse: diskEv.evidenceResponse,
+			diffSignature: diskEv.diffSignature,
+			failureStreak: 0,
+			escalationLevel: 0,
+			testHistory: diskEv.testHistory,
+		};
+	}
+
+	/** 统计当前会话与工作区全局资产的合并覆盖率 */
+	export function getWorkspaceCoverage(cwd = process.cwd()): WorkspaceCoverageReport {
+		const ws = readWorkspaceAssets(cwd);
+		const combinedEps: EndpointNode[] = [...(state.endpoints ?? [])];
+		for (const wep of ws.endpoints) {
+			const norm = normalizeEndpointUrl(wep.url);
+			if (!combinedEps.some((e) => normalizeEndpointUrl(e.url) === norm && e.method === wep.method)) {
+				combinedEps.push(wep);
+			}
+		}
+		const combinedHosts: HostNode[] = [...(state.hosts ?? [])];
+		for (const wh of ws.hosts) {
+			if (!combinedHosts.some((h) => h.id === wh.id || h.ips.some((ip) => wh.ips.includes(ip)))) {
+				combinedHosts.push(wh);
+			}
+		}
+		return computeWorkspaceCoverage(combinedHosts, combinedEps);
+	}
+
+	/** 将 `.pix/workspace-assets.json` 的历史资产按需继承合并进当前会话 */
+	export function inheritWorkspaceAssets(options: { cwd?: string; includeEndpoints?: boolean } = {}): {
+		addedHosts: number;
+		addedSessions: number;
+		addedCredentials: number;
+		addedEndpoints: number;
+		coverage: WorkspaceCoverageReport;
+	} {
+		const cwd = options.cwd ?? process.cwd();
+		const includeEndpoints = options.includeEndpoints !== false;
+		const ws = readWorkspaceAssets(cwd);
+
+		let addedHosts = 0;
+		for (const h of ws.hosts) {
+			const exists = state.hosts.some(
+				(x) => x.id === h.id || (h.hostname && x.hostname === h.hostname) || x.ips.some((ip) => h.ips.includes(ip)),
+			);
+			recordHost({
+				id: h.id,
+				ips: h.ips,
+				hostname: h.hostname,
+				os: h.os,
+				domain: h.domain,
+				networkScope: h.networkScope,
+				isDC: h.isDC,
+				isCompromised: h.isCompromised,
+				compromiseVector: h.compromiseVector,
+				services: h.services,
+			});
+			if (!exists) addedHosts++;
+		}
+
+		let addedSessions = 0;
+		for (const s of ws.sessions) {
+			const exists = state.sessions.some((x) => x.id === s.id);
+			recordPivotSession({
+				id: s.id,
+				sourceHostId: s.sourceHostId,
+				tunnelType: s.tunnelType,
+				localListenPort: s.localListenPort,
+				egressSubnets: s.egressSubnets,
+				status: s.status,
+			});
+			if (!exists) addedSessions++;
+		}
+
+		let addedCredentials = 0;
+		for (const c of ws.credentials) {
+			const exists = state.credentials.some(
+				(x) =>
+					x.id === c.id ||
+					(x.type === c.type && x.account === c.account && (x.domain || "") === (c.domain || "") && x.value === c.value),
+			);
+			recordCredential({
+				id: c.id,
+				account: c.account,
+				domain: c.domain,
+				type: c.type,
+				value: c.value,
+				originHostId: c.originHostId,
+				privilegeScope: c.privilegeScope,
+				validTargets: c.validTargets,
+			});
+			if (!exists) addedCredentials++;
+		}
+
+		let addedEndpoints = 0;
+		if (includeEndpoints) {
+			state.endpoints ??= [];
+			for (const wep of ws.endpoints) {
+				const norm = normalizeEndpointUrl(wep.url);
+				const prev = state.endpoints.find((x) => normalizeEndpointUrl(x.url) === norm && x.method === wep.method);
+				const merged = recordEndpoint({
+					url: wep.url,
+					method: wep.method,
+					params: wep.params,
+					authRequired: wep.authRequired,
+					status: wep.status,
+					discoveredFrom: wep.discoveredFrom || "workspace_assets",
+				});
+				if (!prev) {
+					addedEndpoints++;
+					merged.testedTimes = wep.testedTimes || 0;
+					merged.lastTestedAt = wep.lastTestedAt;
+					merged.vulnerabilities = wep.vulnerabilities ? [...wep.vulnerabilities] : undefined;
+					merged.diffSignature = wep.diffSignature;
+					merged.evidenceFile = wep.evidenceFile;
+					merged.evidenceRequest = wep.evidenceRequest;
+					merged.evidenceResponse = wep.evidenceResponse;
+					merged.testHistory = Array.isArray(wep.testHistory) ? [...wep.testHistory] : [];
+				}
+			}
+		}
+
+		const coverage = computeWorkspaceCoverage(state.hosts, state.endpoints ?? []);
+		return { addedHosts, addedSessions, addedCredentials, addedEndpoints, coverage };
 	}
 
 	export function isResolvedStatus(status: EndpointStatus): boolean {

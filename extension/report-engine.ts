@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { getAllEndpoints, type EndpointNode } from "./state.ts";
 import { redactEvidenceRequest } from "./redaction.ts";
 import { maskPII, runResponseHygieneGate } from "./pii-masker.ts";
+import { hydrateEndpointDetail } from "./asset-store.ts";
 
 export interface DataPlaneVulnerability {
 	readonly endpointId: string;
@@ -17,6 +18,15 @@ export interface DataPlaneVulnerability {
 	readonly sha256Fingerprint: string;
 }
 
+export interface RootCauseFindingGroup {
+	readonly groupId: string;
+	readonly rootCause: string;
+	readonly severity: "UNASSESSED";
+	readonly count: number;
+	readonly affectedUrls: readonly string[];
+	readonly vulnerabilities: readonly DataPlaneVulnerability[];
+}
+
 export interface DataPlaneReport {
 	readonly reportId: string;
 	readonly generatedAt: number;
@@ -28,6 +38,7 @@ export interface DataPlaneReport {
 	readonly blockedCount: number;
 	readonly findingCount: number;
 	readonly vulnerabilities: readonly DataPlaneVulnerability[];
+	readonly findingGroups: readonly RootCauseFindingGroup[];
 	readonly markdownContent: string;
 	/** SHA-256 of markdownContent only; not a cryptographic signature. */
 	readonly integritySignature: string;
@@ -36,6 +47,51 @@ export interface DataPlaneReport {
 const digest = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 const sanitizeText = (text: string): string => maskPII(redactEvidenceRequest(text)).maskedText;
 const label = (text: string): string => text.replace(/[\r\n\u2028\u2029]+/g, " ").replace(/[&<>\\`*_{}\[\]()!|#~]/g, (char) => `&#${char.charCodeAt(0)};`);
+
+function inferRootCauseSignature(v: DataPlaneVulnerability): { key: string; label: string } {
+	let host = "unknown";
+	let basePath = "/";
+	try {
+		const u = new URL(v.url);
+		host = u.host.toLowerCase();
+		const segs = u.pathname.split("/").filter(Boolean).slice(0, 2);
+		basePath = "/" + segs.map((s) => (/^\d+$/.test(s) ? "{id}" : s.toLowerCase())).join("/");
+	} catch {}
+	const normalizedTitle = v.title
+		.replace(/\b(?:in|on|via|at)\s+(?:param(?:eter)?\s+)?['"`]?[a-z0-9_.-]+['"`]?$/i, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	const key = `${normalizedTitle.toLowerCase()}@${host}${basePath}`;
+	const groupLabel = `${normalizedTitle || v.title} (${host}${basePath})`;
+	return { key, label: groupLabel };
+}
+
+function buildFindingGroups(vulns: readonly DataPlaneVulnerability[]): readonly RootCauseFindingGroup[] {
+	const groups = new Map<string, { label: string; items: DataPlaneVulnerability[] }>();
+	for (const v of vulns) {
+		const sig = inferRootCauseSignature(v);
+		const entry = groups.get(sig.key);
+		if (entry) entry.items.push(v);
+		else groups.set(sig.key, { label: sig.label, items: [v] });
+	}
+	const out: RootCauseFindingGroup[] = [];
+	let idx = 1;
+	for (const group of groups.values()) {
+		const urlSet = new Set<string>();
+		for (const item of group.items) urlSet.add(`${item.method} ${item.url}`);
+		out.push(
+			Object.freeze({
+				groupId: `grp_${idx++}`,
+				rootCause: group.label,
+				severity: "UNASSESSED" as const,
+				count: group.items.length,
+				affectedUrls: Object.freeze(Array.from(urlSet)),
+				vulnerabilities: Object.freeze([...group.items]),
+			}),
+		);
+	}
+	return Object.freeze(out);
+}
 
 function sanitizeUrl(rawUrl: string): string {
 	try {
@@ -61,7 +117,7 @@ export function assembleDataPlaneReport(options?: {
 	scopedEndpoints?: readonly EndpointNode[];
 	generatedAt?: number;
 }): DataPlaneReport {
-	const endpoints = options?.scopedEndpoints ?? getAllEndpoints();
+	const endpoints = options?.scopedEndpoints ?? getAllEndpoints().map((ep) => hydrateEndpointDetail(ep));
 	const generatedAt = options?.generatedAt ?? Date.now();
 	if (!Number.isSafeInteger(generatedAt) || generatedAt < 0 || generatedAt > 8640000000000000) {
 		throw new RangeError("generatedAt must be a valid non-negative integer timestamp");
@@ -125,6 +181,18 @@ export function assembleDataPlaneReport(options?: {
 			"",
 		);
 	}
+	const findingGroups = buildFindingGroups(vulnerabilities);
+	if (findingGroups.length > 0) {
+		lines.push(
+			`### 同根因漏洞归并总览 (${findingGroups.length} 组)`,
+			"| 归并组 | 严重度 | 同根因问题 | 实例数 | 受影响端点 |",
+			"|---|---|---|---|---|",
+			...findingGroups.map(
+				(g) => `| \`${g.groupId}\` | \`${g.severity}\` | ${label(g.rootCause)} | ${g.count} | ${label(g.affectedUrls.join("; "))} |`,
+			),
+			"",
+		);
+	}
 	const markdownContent = lines.join("\n");
 	return Object.freeze({
 		reportId: `report-data-${generatedAt}`,
@@ -136,6 +204,7 @@ export function assembleDataPlaneReport(options?: {
 		blockedCount,
 		findingCount: vulnerabilities.length,
 		vulnerabilities: Object.freeze(vulnerabilities),
+		findingGroups,
 		markdownContent,
 		integritySignature: digest(markdownContent),
 	});

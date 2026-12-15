@@ -24,6 +24,10 @@ import { globalHostMutex, type HostLock } from "./concurrency.ts";
 import { globalAdaptiveThrottler, type ThrottleReport } from "./throttler.ts";
 import { sanitizeUrl } from "./redaction.ts";
 import { runResponseHygieneGate, sanitizeEvidenceText } from "./pii-masker.ts";
+import { computeWorkspaceCoverage, type WorkspaceCoverageReport } from "./asset-store.ts";
+import { listTraceSummaries, type TraceFileSummary } from "./trace-store.ts";
+import { getAllPlanSteps, type AttackPlanStep } from "./plan-store.ts";
+import { shouldMaskByDefault } from "./runtime-config.ts";
 
 export interface SwarmTelemetrySnapshot {
 	maxConcurrency: number;
@@ -39,16 +43,20 @@ export interface LiveMatrixSnapshot {
 	updatedAt: string;
 	lastSource: string;
 	metrics: MatrixMetrics;
+	coverage?: WorkspaceCoverageReport;
 	swarm: SwarmTelemetrySnapshot;
 	currentFocus: EndpointNode | null;
 	hosts: HostNode[];
 	endpoints: EndpointNode[];
+	plan?: AttackPlanStep[];
+	traces?: TraceFileSummary[];
 }
 
 let debounceTimer: NodeJS.Timeout | null = null;
 let pendingSource = "initial";
 
-function sanitizeEndpointSnapshot(ep: EndpointNode): EndpointNode {
+function sanitizeEndpointSnapshot(ep: EndpointNode, mask = shouldMaskByDefault()): EndpointNode {
+	if (!mask) return ep;
 	return {
 		...ep,
 		url: sanitizeUrl(ep.url),
@@ -66,16 +74,23 @@ function sanitizeEndpointSnapshot(ep: EndpointNode): EndpointNode {
 }
 
 function buildLiveMatrixSnapshot(source: string): LiveMatrixSnapshot {
+	const mask = shouldMaskByDefault();
 	const metrics = getMatrixMetrics();
 	const pendingQueue = getPendingEndpointsQueue(1);
-	const currentFocus = pendingQueue.length > 0 ? sanitizeEndpointSnapshot(pendingQueue[0]) : null;
+	const currentFocus = pendingQueue.length > 0 ? sanitizeEndpointSnapshot(pendingQueue[0], mask) : null;
 	const poolMetrics = globalWorkerPool.getMetrics();
+	const hosts = getAllHosts().map((h) => ({
+		...h,
+		compromiseVector: mask && h.compromiseVector ? sanitizeEvidenceText(h.compromiseVector) : h.compromiseVector,
+	}));
+	const endpoints = getAllEndpoints().map((ep) => sanitizeEndpointSnapshot(ep, mask));
 
 	return {
 		version: "2.1.0",
 		updatedAt: new Date().toISOString(),
 		lastSource: source,
 		metrics,
+		coverage: computeWorkspaceCoverage(hosts, endpoints),
 		swarm: {
 			maxConcurrency: poolMetrics.maxConcurrency,
 			activeSlots: poolMetrics.activeSlots,
@@ -85,11 +100,10 @@ function buildLiveMatrixSnapshot(source: string): LiveMatrixSnapshot {
 			throttle: globalAdaptiveThrottler.getReport(),
 		},
 		currentFocus,
-		hosts: getAllHosts().map((h) => ({
-			...h,
-			compromiseVector: h.compromiseVector ? sanitizeEvidenceText(h.compromiseVector) : undefined,
-		})),
-		endpoints: getAllEndpoints().map(sanitizeEndpointSnapshot),
+		hosts,
+		endpoints,
+		plan: getAllPlanSteps(),
+		traces: listTraceSummaries(process.cwd(), 20),
 	};
 }
 
