@@ -5,7 +5,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { persist } from "../state.ts";
 import { currentDelayMs, sleep } from "../pacing.ts";
-import { detectDangerous } from "../guard.ts";
+import { detectDangerous, tokenizeShellSegments } from "../guard.ts";
 import { detectTunnelCommand } from "../tunnel-gate.ts";
 import { ensureTimeout } from "../gate.ts";
 import { countExternalAction, noteLedger, noteResult } from "../sensor.ts";
@@ -17,7 +17,7 @@ import { emitMatrixUpdate } from "../live-matrix.ts";
 import { globalWorkerPool } from "../worker-pool.ts";
 import { globalWatchdogCeiling } from "../watchdog.ts";
 import { globalAdaptiveThrottler } from "../throttler.ts";
-import { globalADSafetyGate } from "../ad-safety.ts";
+import { checkADSafetyInvocation, globalADSafetyGate } from "../ad-safety.ts";
 import { abortWorkerExecution, getCurrentWorkerContext } from "../worker-context.ts";
 import { recordTrace } from "../trace-store.ts";
 
@@ -126,22 +126,12 @@ export async function evaluateShellPreExecution(options: ShellPreCheckOptions): 
 		}
 	}
 
-	// 0.5 域凭据喷洒防锁号门禁 (ADR 0009)
-	if (/\b(?:nxc|netexec|kerbrute)\b/i.test(cmd) && /\s(?:-p|-H|--password)\s/i.test(cmd)) {
-		const uMatch = cmd.match(/\s(?:-u|--user)\s+["']?([^\s"']+)["']?/i);
-		const dMatch = cmd.match(/\s(?:-d|--domain)\s+["']?([^\s"']+)["']?/i);
-		if (uMatch) {
-			const rawUser = uMatch[1];
-			const slashParts = rawUser.split("\\");
-			const domain = dMatch?.[1] || (slashParts.length === 2 ? slashParts[0] : "");
-			const user = slashParts.length === 2 ? slashParts[1] : rawUser;
-			if (domain && user && !user.endsWith(".txt")) {
-				const adCheck = globalADSafetyGate.canAttempt(domain, user);
-				if (!adCheck.allowed) {
-					return { block: true, reason: `【PiX 平台管控·非目标防御】${adCheck.reason}` };
-				}
-				globalADSafetyGate.recordAttempt(domain, user);
-			}
+	// 0.5 域凭据喷洒防锁号门禁 (ADR 0009：闭合字典名单与缺省 -d 绕过)
+	for (const segTokens of tokenizeShellSegments(cmd)) {
+		const rawCmdToken = segTokens[0]?.replace(/^["']|["']$/g, "").split(/[/\\]/).pop()?.replace(/\.(?:exe|py)$/i, "") ?? "";
+		const adCheck = checkADSafetyInvocation(globalADSafetyGate, rawCmdToken, segTokens.slice(1));
+		if (adCheck.block) {
+			return { block: true, reason: `【PiX 平台管控·非目标防御】${adCheck.reason}` };
 		}
 	}
 
@@ -311,6 +301,11 @@ export function registerToolPipelineHooks(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		// 先于 shell 过滤放行 pentrack 调用，使镜像单向观察真实生效
+		if (event.toolName.startsWith("mcp__pentrack__")) {
+			mirrorPentrackCall(pi, event.toolName, (event.input ?? {}) as Record<string, unknown>);
+			return;
+		}
 		const isDirectShell = event.toolName === "bash" || event.toolName === "powershell";
 		const isAsyncShell = event.toolName === "bg_exec";
 		if (!isDirectShell && !isAsyncShell) return;
@@ -346,9 +341,6 @@ export function registerToolPipelineHooks(pi: ExtensionAPI): void {
 		if (preCheck.command !== cmd) {
 			(event.input as Record<string, unknown>).command = preCheck.command;
 		}
-
-		// ⑥ pentrack 落库 → 画板镜像
-		mirrorPentrackCall(pi, event.toolName, event.input as Record<string, unknown>);
 	});
 
 	pi.on("tool_result", async (event) => {

@@ -12,7 +12,7 @@ import { detectTunnelCommand } from "./tunnel-gate.ts";
 
 /** Redline #0：绝对不可逾越的关键敏感目标正则 */
 export const CRITICAL_PROHIBITED_RE =
-	/(?:^|[.\-_/])gov\.cn(?:$|[:/?#])|(?:^|[.\-_/])mil\.cn(?:$|[:/?#])|公安|警察|党政机关|政府网|纪检|涉密|军队/i;
+	/(?:^|[.@/])(?:gov|mil)\.cn(?:$|[:/?#])|\.(?:gov|mil)(?:\.[a-z]{2,3})?(?:$|[:/?#])|\b(?:169\.254\.169\.254|100\.100\.100\.200|metadata\.google\.internal)\b|公安|警察|党政机关|政府网|纪检|涉密|军队/i;
 
 export const BLOCKED_GUI_OR_LEGACY_TOOLS = new Set([
 	"tscanplus",
@@ -41,12 +41,20 @@ export const SQLMAP_FORBIDDEN_FLAGS = new Set([
 	"--tables",
 	"--columns",
 	"--os-shell",
+	"--os-cmd",
 	"--os-pwn",
 	"--os-smbrelay",
 	"--os-bof",
 	"--sql-shell",
+	"--sql-query",
 	"--file-write",
+	"--file-read",
+	"--file-dest",
 	"--reg-add",
+	"--reg-read",
+	"--reg-del",
+	"--priv-esc",
+	"--eval",
 ]);
 
 export const DIRSEARCH_AMBIGUOUS_PREFIXES = new Set(["--e", "--ex", "--ext", "--exclude"]);
@@ -119,6 +127,249 @@ interface GuardVerdict {
 	hit: string | null;
 }
 
+const GUARDED_CLI_TOOLS = new Set(["sqlmap", "dirsearch", "nuclei", "fscan", "jdump_cli", "radare2"]);
+const TOOL_ID_ALIASES: Record<string, string> = {
+	dirsearch_py: "dirsearch",
+	r2: "radare2",
+};
+const INTERPRETER_NAMES = new Set(["python", "python3", "py", "py3", "node", "nodejs", "java"]);
+const SKIP_SHELL_PREFIX_TOKENS = new Set(["&", "call", "cmd", "/c", "powershell", "pwsh", "bash", "sh", "zsh"]);
+const FILE_EXT_RE =
+	/\.(?:txt|json|yaml|yml|log|csv|xml|html|htm|js|ts|mjs|cjs|py|sh|ps1|bat|cmd|exe|dll|jar|zip|tar|gz|rar|7z|db|sqlite|bin|elf|so|hprof|lst|conf|ini|md|png|jpg|jpeg|gif|svg|css|woff|woff2|pdf|pem|key|crt|pfx|pcap|pcapng)$/i;
+const TARGET_FLAGS = new Set(["-u", "--url", "-target", "--target", "-h", "--host", "--hosts", "--rhost", "--rhosts", "--dc-ip"]);
+const NON_TARGET_FILE_FLAGS = new Set(["-t", "-w", "-o", "--output", "-oJ", "-oX", "-oN", "-oA", "-c", "-r", "-l", "--list"]);
+
+function normalizeToolBasename(rawToken: string): string {
+	const cleaned = rawToken.trim().replace(/^["']|["']$/g, "");
+	const base = cleaned.split(/[/\\]/).pop() ?? "";
+	const lower = base.toLowerCase().replace(/\.(?:exe|py|jar|bat|cmd|sh)$/i, "");
+	return TOOL_ID_ALIASES[lower] ?? lower;
+}
+
+/** 将复合 shell 命令拆分为未加引号的独立执行段与参数 token 列表 */
+export function tokenizeShellSegments(command: string): string[][] {
+	const segments: string[][] = [];
+	let currentTokens: string[] = [];
+	let current = "";
+	let quote: "'" | '"' | null = null;
+
+	const pushToken = () => {
+		if (current.length > 0) {
+			currentTokens.push(current);
+			current = "";
+		}
+	};
+	const pushSegment = () => {
+		pushToken();
+		if (currentTokens.length > 0) {
+			segments.push(currentTokens);
+			currentTokens = [];
+		}
+	};
+
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i];
+		const next = command[i + 1] ?? "";
+		if (quote) {
+			if (ch === quote) {
+				quote = null;
+			} else if (ch === "\\" && quote === '"' && (next === '"' || next === "\\")) {
+				current += next;
+				i++;
+			} else {
+				current += ch;
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			continue;
+		}
+		if (ch === ";" || ch === "\n" || ch === "\r") {
+			pushSegment();
+			continue;
+		}
+		if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+			pushSegment();
+			i++;
+			continue;
+		}
+		if (ch === "|") {
+			pushSegment();
+			continue;
+		}
+		if (/\s/.test(ch)) {
+			pushToken();
+			continue;
+		}
+		current += ch;
+	}
+	pushSegment();
+	return segments;
+}
+
+/** 从单条命令段中提取实际被调用的工具名及参数 */
+export function extractCliInvocation(tokens: string[]): { toolId: string; args: string[] } | null {
+	let idx = 0;
+	while (idx < tokens.length) {
+		const t = tokens[idx];
+		const lower = t.toLowerCase();
+		if (SKIP_SHELL_PREFIX_TOKENS.has(lower) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || /^\$env:[A-Za-z0-9_]+=/i.test(t)) {
+			idx++;
+			continue;
+		}
+		break;
+	}
+	if (idx >= tokens.length) return null;
+
+	const firstNorm = normalizeToolBasename(tokens[idx]);
+	if (INTERPRETER_NAMES.has(firstNorm)) {
+		let j = idx + 1;
+		while (j < tokens.length) {
+			const opt = tokens[j];
+			if (opt === "-m" && j + 1 < tokens.length) {
+				return { toolId: normalizeToolBasename(tokens[j + 1]), args: tokens.slice(j + 2) };
+			}
+			if ((opt === "-jar" || opt === "-cp" || opt === "-classpath") && j + 1 < tokens.length) {
+				j += opt === "-jar" ? 1 : 2;
+				if (j < tokens.length) {
+					return { toolId: normalizeToolBasename(tokens[j]), args: tokens.slice(j + 1) };
+				}
+				return null;
+			}
+			if (!opt.startsWith("-")) {
+				return { toolId: normalizeToolBasename(opt), args: tokens.slice(j + 1) };
+			}
+			j++;
+		}
+		return null;
+	}
+
+	return { toolId: firstNorm, args: tokens.slice(idx + 1) };
+}
+
+function isValidIpv4(ip: string): boolean {
+	const parts = ip.split(".");
+	if (parts.length !== 4) return false;
+	return parts.every((p) => {
+		const n = Number(p);
+		return /^\d{1,3}$/.test(p) && n >= 0 && n <= 255;
+	});
+}
+
+function stripHostPort(rawHost: string): string {
+	const lower = rawHost.trim().toLowerCase();
+	if (lower.startsWith("[")) {
+		const endBracket = lower.indexOf("]");
+		return endBracket > 0 ? lower.slice(1, endBracket) : lower;
+	}
+	const colonIdx = lower.indexOf(":");
+	return colonIdx > 0 ? lower.slice(0, colonIdx) : lower;
+}
+
+/**
+ * 统一从命令文本或参数数组抽取目标 Host 与 IP 候选（闭合 https:// 缺失裸 IP/域名绕过）
+ */
+export function extractTargetCandidates(
+	commandOrArgs: string | readonly string[],
+	options: { includeLoopback?: boolean } = {},
+): { hosts: string[]; ips: string[] } {
+	const includeLoopback = options.includeLoopback ?? false;
+	const tokens =
+		typeof commandOrArgs === "string"
+			? tokenizeShellSegments(commandOrArgs).flat()
+			: commandOrArgs.map((s) => String(s));
+	const fullText = typeof commandOrArgs === "string" ? commandOrArgs : commandOrArgs.join(" ");
+
+	const hostSet = new Set<string>();
+	const ipSet = new Set<string>();
+
+	const recordHost = (raw: string) => {
+		const h = stripHostPort(raw);
+		if (!h) return;
+		if (!includeLoopback && (h === "127.0.0.1" || h === "0.0.0.0" || h === "localhost" || h === "::1")) return;
+		if (h === "255.255.255.255") return;
+		hostSet.add(h);
+		if (isValidIpv4(h)) ipSet.add(h);
+	};
+
+	for (const m of fullText.matchAll(/https?:\/\/[^\s"'`<>|;&]+/gi)) {
+		try {
+			const u = new URL(m[0]);
+			if (u.hostname) recordHost(u.hostname);
+		} catch {}
+	}
+
+	for (const m of fullText.matchAll(/(?:^|[\s=:/@'"(,])((?:\d{1,3}\.){3}\d{1,3})(?=$|[\s:/,'"&;|)])/g)) {
+		if (isValidIpv4(m[1])) recordHost(m[1]);
+	}
+
+	let expectTargetFlag = false;
+	let expectNonTargetFile = false;
+	for (const rawTok of tokens) {
+		const tok = rawTok.trim();
+		if (!tok) continue;
+		const eqIdx = tok.indexOf("=");
+		const flagHead = (eqIdx > 0 ? tok.slice(0, eqIdx) : tok).toLowerCase();
+
+		if (expectNonTargetFile) {
+			expectNonTargetFile = false;
+			continue;
+		}
+		if (expectTargetFlag) {
+			expectTargetFlag = false;
+			if (!tok.startsWith("-")) {
+				if (/^https?:\/\//i.test(tok)) {
+					try {
+						recordHost(new URL(tok).hostname);
+					} catch {}
+				} else {
+					const hostPart = tok.split("/")[0]?.split("@").pop() ?? "";
+					if (hostPart && !FILE_EXT_RE.test(hostPart)) recordHost(hostPart);
+				}
+				continue;
+			}
+		}
+
+		if (NON_TARGET_FILE_FLAGS.has(flagHead)) {
+			if (eqIdx === -1) expectNonTargetFile = true;
+			continue;
+		}
+		if (TARGET_FLAGS.has(flagHead)) {
+			if (eqIdx > 0) {
+				const val = tok.slice(eqIdx + 1);
+				if (/^https?:\/\//i.test(val)) {
+					try {
+						recordHost(new URL(val).hostname);
+					} catch {}
+				} else if (val && !val.startsWith("-")) {
+					const hostPart = val.split("/")[0]?.split("@").pop() ?? "";
+					if (hostPart && !FILE_EXT_RE.test(hostPart)) recordHost(hostPart);
+				}
+			} else {
+				expectTargetFlag = true;
+			}
+			continue;
+		}
+		if (tok.startsWith("-") || tok.startsWith("/") || tok.startsWith("\\") || tok.startsWith("./") || tok.startsWith("../")) {
+			continue;
+		}
+
+		const candidateHost = tok.split("/")[0]?.split("@").pop() ?? "";
+		if (!candidateHost || FILE_EXT_RE.test(candidateHost)) continue;
+		if (
+			candidateHost.toLowerCase() === "localhost" ||
+			/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{1,5})?$/i.test(
+				candidateHost,
+			)
+		) {
+			recordHost(candidateHost);
+		}
+	}
+
+	return { hosts: Array.from(hostSet), ips: Array.from(ipSet) };
+}
+
 /** 判断命令是否命中本机破坏性黑名单（返回命中的模式，未命中返回 null） */
 export function detectDangerous(toolName: string, command: string): GuardVerdict["hit"] {
 	const tunnelTool = detectTunnelCommand(command);
@@ -140,11 +391,19 @@ export function detectDangerous(toolName: string, command: string): GuardVerdict
 	const hitStatic = list.find((d) => cmd.includes(d));
 	if (hitStatic) return hitStatic;
 
-	// 3. CLI 红线与防踩坑参数护栏（与网关统一口径）
+	// 3. CLI 红线与防踩坑参数护栏（与 cli_exec 网关统一口径）
 	if (CRITICAL_PROHIBITED_RE.test(command)) {
-		return "Redline #0 敏感关键目标禁扫拦截 (gov.cn/mil.cn/党政军工)";
+		return "Redline #0 敏感关键目标禁扫拦截 (gov/mil/元数据/党政军工)";
 	}
-	if (/\bsqlmap\b/i.test(command)) {
+	for (const segTokens of tokenizeShellSegments(command)) {
+		const inv = extractCliInvocation(segTokens);
+		if (!inv) continue;
+		if (BLOCKED_GUI_OR_LEGACY_TOOLS.has(inv.toolId) || GUARDED_CLI_TOOLS.has(inv.toolId)) {
+			const guardMsg = validateCliGuardrails(inv.toolId, inv.args, { guardProfile: inv.toolId });
+			if (guardMsg) return guardMsg;
+		}
+	}
+	if (/\bsqlmap(?:\.py|\.exe)?\b/i.test(command)) {
 		for (const bad of SQLMAP_FORBIDDEN_FLAGS) {
 			if (new RegExp(`(?:^|\\s)${bad}(?:=|\\s|$)`, "i").test(command)) {
 				return `sqlmap 禁止高危脱库/拿 Shell 参数: ${bad}`;

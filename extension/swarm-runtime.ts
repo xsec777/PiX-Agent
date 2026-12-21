@@ -43,6 +43,7 @@ import { emitMatrixUpdate } from "./live-matrix.ts";
 import { currentDelayMs, sleep } from "./pacing.ts";
 import { countExternalAction } from "./sensor.ts";
 import { globalExecutionManager } from "./execution-manager.ts";
+import { extractTargetCandidates } from "./guard.ts";
 import { evaluateShellPreExecution, finalizeShellOutput, reportThrottlerSignal } from "./hooks/tool-pipeline.ts";
 import { executeStructuredCli } from "./cli-runner.ts";
 import { executeToolboxQuery } from "./toolbox.ts";
@@ -218,30 +219,31 @@ function buildWorkerUserPrompt(envelope: TaskEnvelope): string {
 	].join("\n");
 }
 
-function extractCommandUrls(command: string): string[] {
-	const matches = command.match(/https?:\/\/[^\s"'`<>|;&]+/gi) ?? [];
-	const hosts: string[] = [];
-	for (const raw of matches) {
-		try {
-			const u = new URL(raw);
-			if (u.hostname) hosts.push(u.hostname.toLowerCase());
-		} catch {
-			// ignore malformed URL fragments
-		}
+function normalizeBoundaryHost(raw: string): string {
+	const lower = raw.trim().toLowerCase();
+	if (lower.startsWith("[")) {
+		const end = lower.indexOf("]");
+		return end > 0 ? lower.slice(1, end) : lower;
 	}
-	return hosts;
+	const colon = lower.indexOf(":");
+	return colon > 0 ? lower.slice(0, colon) : lower;
 }
 
-function validateCommandBoundary(command: string, envelope: TaskEnvelope): string | undefined {
+export function validateCommandBoundary(command: string, envelope: TaskEnvelope): string | undefined {
 	for (const forbidden of envelope.boundary.forbiddenPaths) {
 		if (forbidden && command.includes(forbidden)) {
 			return `命令触及 TaskEnvelope 禁用路径「${forbidden}」，已被安全边界拦截`;
 		}
 	}
 	if (envelope.boundary.allowedHosts.length > 0) {
-		const allowed = new Set(envelope.boundary.allowedHosts.map((h) => h.toLowerCase()));
-		for (const host of extractCommandUrls(command)) {
-			if (!allowed.has(host)) {
+		const allowed = new Set<string>();
+		for (const h of envelope.boundary.allowedHosts) {
+			allowed.add(h.toLowerCase());
+			allowed.add(normalizeBoundaryHost(h));
+		}
+		const { hosts } = extractTargetCandidates(command, { includeLoopback: true });
+		for (const host of hosts) {
+			if (!allowed.has(host) && !allowed.has(normalizeBoundaryHost(host))) {
 				return `命令目标 Host「${host}」超出 TaskEnvelope 授权白名单 [${envelope.boundary.allowedHosts.join(", ")}]，已被拦截`;
 			}
 		}
@@ -966,6 +968,10 @@ export class SwarmRuntime {
 			executionMode: "sequential",
 			execute: async (_id, params): Promise<AgentToolResult<any>> => {
 				const rawArgs = Array.isArray(params.args) ? params.args.map(String) : [];
+				const preBoundaryErr = validateCommandBoundary([params.tool, ...rawArgs].join(" "), ctx.envelope);
+				if (preBoundaryErr) {
+					return { content: [{ type: "text", text: `【TaskEnvelope 边界拦截】${preBoundaryErr}` }], details: { blocked: true } };
+				}
 				const turnErr = ctx.recordProbeTurn("cli_exec");
 				if (turnErr) {
 					return { content: [{ type: "text", text: turnErr }], details: { watchdogTripped: true } };

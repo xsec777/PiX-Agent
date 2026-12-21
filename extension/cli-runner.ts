@@ -12,11 +12,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { checkADSafetyInvocation, globalADSafetyGate } from "./ad-safety.ts";
 import { globalExecutionManager } from "./execution-manager.ts";
-import { detectDangerous, validateCliGuardrails } from "./guard.ts";
+import { detectDangerous, extractTargetCandidates, validateCliGuardrails } from "./guard.ts";
 import { convergeShellExecution } from "./hooks/tool-pipeline.ts";
 import { ensureMultiHopProxychainsConfig, ensureProxychainsConfig, resolveProxychainsExecutable } from "./pivot-router.ts";
-import { findRouteForIp, getAllSessions } from "./state.ts";
+import { findRouteForTarget, getAllSessions, type PivotSessionNode } from "./state.ts";
 import { PY310, TOOLS_ROOT, type ToolCard } from "./toolbox-data.ts";
 import { availability, loadRegistry } from "./toolbox.ts";
 
@@ -55,14 +56,16 @@ function findCard(toolQuery: string): ToolCard | undefined {
 	);
 }
 
-function extractFirstIp(args: string[]): string | undefined {
-	for (const tok of args) {
-		const m = tok.match(/\b((?:\d{1,3}\.){3}\d{1,3})\b/);
-		if (m && m[1] !== "127.0.0.1" && m[1] !== "0.0.0.0") {
-			return m[1];
-		}
+function resolvePivotRoute(explicitTargetIp: string | undefined, args: string[]): PivotSessionNode | null {
+	if (explicitTargetIp) {
+		return findRouteForTarget(explicitTargetIp);
 	}
-	return undefined;
+	const extracted = extractTargetCandidates(args, { includeLoopback: false });
+	for (const candidate of [...extracted.ips, ...extracted.hosts]) {
+		const hit = findRouteForTarget(candidate);
+		if (hit) return hit;
+	}
+	return null;
 }
 
 function applyNativeProxyArg(
@@ -157,7 +160,13 @@ export async function executeStructuredCli(req: StructuredCliRequest): Promise<S
 		};
 	}
 
-	const guardHit = validateCliGuardrails(card.id ?? card.name, rawArgs, { guardProfile: card.guardProfile });
+	const toolIdKey = card.id ?? card.name;
+	const adCheck = checkADSafetyInvocation(globalADSafetyGate, toolIdKey, rawArgs);
+	if (adCheck.block) {
+		return { ok: false, blocked: true, completed: true, text: adCheck.reason!, details: { blocked: true } };
+	}
+
+	const guardHit = validateCliGuardrails(toolIdKey, rawArgs, { guardProfile: card.guardProfile });
 	if (guardHit) {
 		return { ok: false, blocked: true, completed: true, text: guardHit, details: { blocked: true } };
 	}
@@ -189,14 +198,12 @@ export async function executeStructuredCli(req: StructuredCliRequest): Promise<S
 		}
 	}
 
-	// 跳板透明路由（结构化参数直接注入，不拼 Shell 字符串）
-	const targetIp = req.targetIp || extractFirstIp(rawArgs);
+	// 跳板透明路由（结构化参数直接注入，支持 IPv4 与超图主机名映射）
+	const route = resolvePivotRoute(req.targetIp, rawArgs);
 	const envPatch: Record<string, string> = {};
 	let clearProxy = Boolean(card.clearProxy);
 
-	if (targetIp) {
-		const route = findRouteForIp(targetIp);
-		if (route && route.status === "active") {
+	if (route && route.status === "active") {
 			const activeSessions = getAllSessions().filter((s) => s.status === "active");
 			const hopsCount = activeSessions.length > 1 ? activeSessions.length : 1;
 			const proxyUrl = `socks5://127.0.0.1:${route.localListenPort}`;
@@ -225,7 +232,6 @@ export async function executeStructuredCli(req: StructuredCliRequest): Promise<S
 				}
 			}
 			displayCmd = [spec.executable, ...spec.args].join(" ");
-		}
 	}
 
 	const baseCwd = req.cwd ?? process.cwd();

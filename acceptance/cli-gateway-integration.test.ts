@@ -8,10 +8,14 @@ import { join } from "node:path";
 
 import { executeStructuredCli } from "../extension/cli-runner.ts";
 import { decodeProcessBytes, globalExecutionManager } from "../extension/execution-manager.ts";
-import { validateCliGuardrails } from "../extension/guard.ts";
-import { evaluateShellPreExecution } from "../extension/hooks/tool-pipeline.ts";
+import { detectDangerous, validateCliGuardrails } from "../extension/guard.ts";
+import { evaluateShellPreExecution, registerToolPipelineHooks } from "../extension/hooks/tool-pipeline.ts";
+import { resetMirror } from "../extension/mirror.ts";
 import { PROXYCHAINS_EXE, resolveProxychainsExecutable, wrapCommandWithPivot } from "../extension/pivot-router.ts";
-import { recordPivotSession, resetState } from "../extension/state.ts";
+import { checkADSafetyInvocation, globalADSafetyGate } from "../extension/ad-safety.ts";
+import { getState, recordHost, recordPivotSession, resetState } from "../extension/state.ts";
+import { validateCommandBoundary } from "../extension/swarm-runtime.ts";
+import { createTaskEnvelope } from "../extension/task-envelope.ts";
 import { availability, loadRegistry } from "../extension/toolbox.ts";
 
 console.log("==================================================================");
@@ -31,6 +35,7 @@ console.log("==================================================================\
 		assert.ok(exe.endsWith("proxychains_win32_x64.exe"), `实际解析: ${exe}`);
 
 		resetState();
+		recordHost({ ips: ["10.88.0.5"], hostname: "dc01.corp.local", networkScope: "internal" });
 		recordPivotSession({
 			sourceHostId: "dmz_1",
 			tunnelType: "socks5",
@@ -47,6 +52,8 @@ console.log("==================================================================\
 			assert.ok(wrapped.command.startsWith('$env:ALL_PROXY="socks5://127.0.0.1:19988"; '), `回退原生代理语法异常: ${wrapped.command}`);
 		}
 		assert.ok(!wrapped.command.includes("&&"), "PowerShell 不得拼接 bash 语法");
+		const hostWrapped = wrapCommandWithPivot("sqlmap -u http://dc01.corp.local/login", undefined, "bash");
+		assert.equal(hostWrapped.viaPivot?.localListenPort, 19988, `主机名 dc01.corp.local 应自动路由经由 10.88.0.5 跳板: ${hostWrapped.command}`);
 		resetState();
 	} finally {
 		rmSync(fakeToolsRoot, { recursive: true, force: true });
@@ -153,16 +160,80 @@ console.log("==================================================================\
 	console.log("  → 通过 ✓");
 }
 
-// 4. 统一 CLI 安全护栏（Redline #0 / sqlmap --dump / dirsearch / nuclei / fscan）
+// 4. 统一 CLI 安全护栏（Shell 绕过闭合 / Redline #0 / AD 防锁号 / TaskEnvelope / pentrack 镜像）
 {
-	console.log("[测试 4/5] validateCliGuardrails 多维安全红线与参数防呆...");
+	console.log("[测试 4/5] 统一安全护栏、Shell 绕过闭合、AD 门禁与 pentrack 镜像...");
 	assert.ok(validateCliGuardrails("tscanplus", []) !== null);
 	assert.ok(validateCliGuardrails("httpx", ["-u", "http://test.gov.cn"]) !== null);
+	assert.ok(validateCliGuardrails("httpx", ["-u", "https://portal.defense.gov/login"]) !== null);
+	assert.ok(validateCliGuardrails("curl", ["http://169.254.169.254/latest/meta-data/"]) !== null);
 	assert.ok(validateCliGuardrails("sqlmap", ["-u", "http://demo.test?id=1", "--dump"]) !== null);
+	assert.ok(validateCliGuardrails("sqlmap", ["-u", "http://demo.test?id=1", "--eval=os.system('id')"]) !== null);
 	assert.ok(validateCliGuardrails("dirsearch", ["-u", "http://demo.test", "--ext", "php"]) !== null);
 	assert.ok(validateCliGuardrails("nuclei", ["-u", "http://demo.test"]) !== null);
 	assert.ok(validateCliGuardrails("fscan", ["-h"]) !== null);
 	assert.equal(validateCliGuardrails("fscan", ["--help"]), null);
+
+	// Shell 工具不再能绕过 CLI 红线与护栏
+	assert.ok(detectDangerous("powershell", "nuclei -u http://demo.test") !== null, "PowerShell 直调 nuclei 无 -t 必须被拦截");
+	assert.ok(detectDangerous("bash", "dirsearch -u http://demo.test --ext php") !== null, "Bash 直调 dirsearch --ext 必须被拦截");
+	assert.ok(detectDangerous("bash", "sqlmap -u http://demo.test --eval='1'") !== null, "sqlmap --eval 必须被拦截");
+	assert.ok(detectDangerous("bash", "tscanplus") !== null, "GUI 禁用工具经 Shell 直调必须被拦截");
+	assert.ok(detectDangerous("bash", "curl http://169.254.169.254/latest/meta-data/") !== null, "云元数据探测必须被 Redline #0 拦截");
+
+	// TaskEnvelope 裸 IP 与裸域名边界闭合
+	const env = createTaskEnvelope({ endpointId: "ep_b1", targetUrl: "https://demo.test/api" });
+	assert.equal(validateCommandBoundary("nmap demo.test", env), undefined);
+	assert.ok(validateCommandBoundary("nmap 192.168.99.5", env) !== undefined, "裸 IP 越界必须被 TaskEnvelope 拦截");
+	assert.ok(validateCommandBoundary("curl evil.com/api", env) !== undefined, "无 scheme 裸域名越界必须被 TaskEnvelope 拦截");
+
+	// AD 防锁号门禁：闭合 -u users.txt 与缺省 -d 绕过，并覆盖 cli_exec（OSS 默认 unknown=0；registerPolicy(5) 允许 3 次）
+	globalADSafetyGate.reset();
+	const denyNoPol = checkADSafetyInvocation(globalADSafetyGate, "nxc", ["smb", "10.0.0.5", "-u", "alice", "-p", "Wrong1"]);
+	assert.equal(denyNoPol.block, true, "OSS 未登记域策略且缺省 -d 时必须拦截");
+	globalADSafetyGate.registerPolicy({ domain: "corp.local", lockoutThreshold: 3 });
+	const ad1 = await evaluateShellPreExecution({
+		toolName: "powershell",
+		cmd: "nxc smb 10.0.0.5 -d corp.local -u users.txt -p Pass123",
+	});
+	assert.equal(ad1.block, false, "阈值 3 安全余量 1 次应记账放行用户列表第 1 次");
+	const ad2 = await evaluateShellPreExecution({
+		toolName: "powershell",
+		cmd: "nxc smb 10.0.0.5 -d corp.local -u users.txt -p Pass123",
+	});
+	assert.equal(ad2.block, true, "第 2 次必须拦截 -u users.txt 绕过企图");
+	globalADSafetyGate.registerPolicy({ domain: "10.0.0.5", lockoutThreshold: 3 });
+	const noDomain1 = checkADSafetyInvocation(globalADSafetyGate, "nxc", ["smb", "10.0.0.5", "-u", "alice", "-p", "Wrong1"]);
+	assert.equal(noDomain1.block, false);
+	const noDomain2 = checkADSafetyInvocation(globalADSafetyGate, "nxc", ["smb", "10.0.0.5", "-u", "alice", "-p", "Wrong2"]);
+	assert.equal(noDomain2.block, true, "缺省 -d 时应回退目标主机计数，超过安全上限必须拦截");
+	globalADSafetyGate.reset();
+
+	// mcp__pentrack__ 调用镜像不再被 tool_call 早退屏蔽
+	const mirrorTmp = mkdtempSync(join(tmpdir(), "pix-mirror-"));
+	const prevMirrorCwd = process.cwd();
+	try {
+		process.chdir(mirrorTmp);
+		resetState("pent");
+		resetMirror();
+		const toolCallHandlers: Array<(ev: any, ctx: any) => any> = [];
+		const mockPi: any = {
+			on(ev: string, fn: any) { if (ev === "tool_call") toolCallHandlers.push(fn); },
+			appendEntry() {},
+		};
+		registerToolPipelineHooks(mockPi);
+		assert.equal(toolCallHandlers.length, 1);
+		await toolCallHandlers[0]({
+			toolName: "mcp__pentrack__fact_add",
+			input: { fact_key: "f_backup_zip", summary: "Discovered backup zip", category: "exposure", confidence: "high" },
+		}, { hasUI: false });
+		assert.ok(getState().nodes.some((n) => n.type === "finding" && n.label.includes("Discovered backup zip")), "pentrack 调用必须真实镜像到画板");
+	} finally {
+		resetMirror();
+		resetState("pent");
+		process.chdir(prevMirrorCwd);
+		rmSync(mirrorTmp, { recursive: true, force: true });
+	}
 	console.log("  → 通过 ✓");
 }
 
@@ -203,6 +274,15 @@ console.log("==================================================================\
 						allowed_exit_codes: [0, 2],
 						cwd_policy: "isolated_session_tmp",
 					},
+					{
+						id: "nxc",
+						category: "intranet",
+						purpose: "AD gate cli_exec fixture",
+						status: "healthy",
+						runtime: "py3106",
+						binary: stubCli,
+						allowed_exit_codes: [0, 2],
+					},
 				],
 			}),
 			"utf8",
@@ -214,6 +294,22 @@ console.log("==================================================================\
 		assert.ok(rStub.text.includes('"--version","--batch"'), `应自动注入 forcedAppendArgs --batch: ${rStub.text}`);
 		assert.equal(existsSync(join(sesDir, "scanner-side-effect.tmp")), false, "isolated_session_tmp 下产物不可污染会话根目录");
 		assert.equal(existsSync(join(sesDir, ".pix", "traces", "planner_shell.jsonl")), true, "cli_exec 应记录规划轨迹");
+
+		globalADSafetyGate.reset();
+		globalADSafetyGate.registerPolicy({ domain: "corp.local", lockoutThreshold: 3 });
+		const nxcOk = await executeStructuredCli({
+			tool: "nxc",
+			args: ["smb", "10.0.0.5", "-d", "corp.local", "-u", "bob", "-p", "Try1"],
+			cwd: sesDir,
+		});
+		assert.equal(nxcOk.blocked, undefined);
+		const nxcBlocked = await executeStructuredCli({
+			tool: "nxc",
+			args: ["smb", "10.0.0.5", "-d", "corp.local", "-u", "bob", "-p", "Try2"],
+			cwd: sesDir,
+		});
+		assert.equal(nxcBlocked.blocked, true, "cli_exec 必须与 Shell 统一受 ADSafetyGate 阻断");
+		globalADSafetyGate.reset();
 	} finally {
 		if (prevRegEnv === undefined) delete process.env.PIX_CLI_REGISTRY;
 		else process.env.PIX_CLI_REGISTRY = prevRegEnv;

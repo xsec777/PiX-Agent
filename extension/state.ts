@@ -832,6 +832,23 @@ export function findRouteForIp(ip: string): PivotSessionNode | null {
 	return null;
 }
 
+/** 支持按 IPv4 或已登记主机名查找命中跳板 */
+export function findRouteForTarget(targetOrHost: string): PivotSessionNode | null {
+	const clean = targetOrHost.trim().toLowerCase();
+	if (!clean) return null;
+	const direct = findRouteForIp(clean);
+	if (direct) return direct;
+	for (const host of state.hosts ?? []) {
+		if (host.hostname && host.hostname.trim().toLowerCase() === clean) {
+			for (const ip of host.ips ?? []) {
+				const matched = findRouteForIp(ip);
+				if (matched) return matched;
+			}
+		}
+	}
+	return null;
+}
+
 function matchSubnet(ip: string, subnet: string): boolean {
 	if (subnet === "0.0.0.0/0" || subnet === "*") return true;
 	if (ip === subnet) return true;

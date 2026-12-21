@@ -14,7 +14,8 @@
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findRouteForIp, getAllSessions, type PivotSessionNode } from "./state.ts";
+import { findRouteForTarget, getAllSessions, type PivotSessionNode } from "./state.ts";
+import { extractTargetCandidates } from "./guard.ts";
 import { TOOLS_ROOT } from "./toolbox-data.ts";
 import { CleanupRegistry, type CleanupSummary } from "./cleanup-watchdog.ts";
 
@@ -168,19 +169,20 @@ export function wrapCommandWithPivot(
 	targetIp?: string,
 	shellType: "bash" | "powershell" = "bash",
 ): { command: string; viaPivot: PivotSessionNode | null; strategy?: "native" | "proxychains"; hopsCount: number } {
-	if (!targetIp) {
-		// 尝试从命令行中提取首个 IPv4 地址（排除 127.0.0.1 / 0.0.0.0）
-		const matches = command.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g);
-		if (matches) {
-			targetIp = matches.find((ip) => ip !== "127.0.0.1" && ip !== "0.0.0.0");
+	let route: PivotSessionNode | null = null;
+	if (targetIp) {
+		route = findRouteForTarget(targetIp);
+	} else {
+		const extracted = extractTargetCandidates(command, { includeLoopback: false });
+		for (const candidate of [...extracted.ips, ...extracted.hosts]) {
+			const hit = findRouteForTarget(candidate);
+			if (hit) {
+				route = hit;
+				break;
+			}
 		}
 	}
 
-	if (!targetIp) {
-		return { command, viaPivot: null, hopsCount: 0 };
-	}
-
-	const route = findRouteForIp(targetIp);
 	if (!route || route.status !== "active") {
 		return { command, viaPivot: null, hopsCount: 0 };
 	}

@@ -49,6 +49,7 @@ function resolveExternalRoots(extRegistryPath: string): Record<string, string> {
 	// extRegistryPath: <ext-dir>/cli_registry.json
 	const skillRoot = dirname(dirname(dirname(extRegistryPath)));
 	const xtCfgPath = process.env.XT_CONFIG || join(skillRoot, "xt.config.json");
+	const runtimeRoots = getRuntimeConfig().externalRoots ?? {};
 	let fileCfg: Record<string, any> = {};
 	try {
 		if (existsSync(xtCfgPath)) {
@@ -62,30 +63,35 @@ function resolveExternalRoots(extRegistryPath: string): Record<string, string> {
 
 	const hackerRoot =
 		process.env.XT_HACKER_ROOT ||
+		runtimeRoots.HACKER_ROOT ||
 		String(fileCfg.hacker_root ?? "") ||
 		dirname(TOOLS_ROOT);
 	const onefoxRoot =
 		process.env.XT_ONEFOX_ROOT ||
+		runtimeRoots.ONEFOX_ROOT ||
 		String(fileCfg.onefox_root ?? "") ||
 		join(TOOLS_ROOT, "onefox");
 	const pixToolsRoot =
 		process.env.XT_PIX_TOOLS_ROOT ||
+		runtimeRoots.PIX_TOOLS_ROOT ||
 		(typeof fileCfg.pix_tools_root === "string" && !fileCfg.pix_tools_root.startsWith("~")
 			? fileCfg.pix_tools_root
 			: "") ||
 		TOOLS_ROOT;
 	const mingwBin =
 		process.env.XT_MINGW_BIN ||
+		runtimeRoots.MINGW_BIN ||
 		String(fileCfg.mingw_bin ?? "") ||
 		firstExistingPath(["C:\\mingw64\\bin", "/usr/bin"]);
 	const python310 =
 		process.env.XT_PYTHON310 ||
+		runtimeRoots.PYTHON310 ||
 		rtCfg.python310 ||
 		PY310;
 	const java8 =
-		process.env.XT_JAVA8 || rtCfg.java8 || "java";
+		process.env.XT_JAVA8 || runtimeRoots.JAVA8 || rtCfg.java8 || "java";
 	const java21 =
-		process.env.XT_JAVA21 || rtCfg.java21 || "java";
+		process.env.XT_JAVA21 || runtimeRoots.JAVA21 || rtCfg.java21 || "java";
 
 	return {
 		HACKER_ROOT: hackerRoot,
