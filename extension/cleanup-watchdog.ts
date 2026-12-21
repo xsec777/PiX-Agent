@@ -1,5 +1,5 @@
 /** Explicit local-resource cleanup. No remote operations or automatic exit hooks. */
-import { existsSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { spawnSync, type ChildProcess } from "node:child_process";
 
@@ -168,20 +168,70 @@ export class CleanupRegistry {
 	}
 }
 
+const POSIX_SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
+	if (ms <= 0) return;
+	try {
+		Atomics.wait(POSIX_SLEEP_SAB, 0, 0, ms);
+	} catch {
+		const until = Date.now() + ms;
+		while (Date.now() < until) {
+			// Fallback when Atomics.wait is disallowed on the active thread
+		}
+	}
+}
+
+/**
+ * Direct children killed by SIGKILL enter POSIX zombie ('Z') state until Node's async
+ * SIGCHLD handler calls waitpid(), during which raw process.kill(pid, 0) still returns 0.
+ */
+function isPosixZombieOrGone(pid: number): boolean {
+	if (process.platform === "linux") {
+		try {
+			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+			const closeParen = stat.lastIndexOf(")");
+			if (closeParen === -1) return false;
+			const state = stat.slice(closeParen + 1).trimStart().charAt(0);
+			return state === "Z" || state === "X" || state === "x";
+		} catch (err: any) {
+			return err?.code === "ENOENT" || err?.code === "ESRCH";
+		}
+	}
+	try {
+		const res = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+			encoding: "utf8",
+			timeout: 1000,
+		});
+		if (res.error) return false;
+		const state = (res.stdout ?? "").trim();
+		if (res.status !== 0 && !state) return true;
+		return state.startsWith("Z") || state.startsWith("X");
+	} catch {
+		return false;
+	}
+}
+
 export function isProcessAlive(pid: number): boolean {
 	if (!Number.isInteger(pid) || pid <= 0) return false;
 	try {
 		process.kill(pid, 0);
-		return true;
 	} catch (err: any) {
 		return err?.code === "EPERM";
 	}
+	if (process.platform !== "win32" && isPosixZombieOrGone(pid)) {
+		return false;
+	}
+	return true;
 }
 
 /** 跨平台强制终结进程树（Windows 使用 taskkill /T /F，POSIX 优先杀死进程组 -pid） */
 export function killProcessTree(pid: number): { ok: boolean; errorMessage?: string } {
 	if (!isProcessAlive(pid)) {
 		return { ok: true };
+	}
+	if (pid === process.pid) {
+		return { ok: false, errorMessage: "refusing to terminate current process" };
 	}
 
 	if (process.platform === "win32") {
@@ -203,22 +253,39 @@ export function killProcessTree(pid: number): { ok: boolean; errorMessage?: stri
 		}
 	}
 
-	try {
-		process.kill(-pid, "SIGKILL");
-	} catch {
+	let lastErr: any;
+	const sendKillSignals = () => {
+		try {
+			process.kill(-pid, "SIGKILL");
+		} catch {}
 		try {
 			process.kill(pid, "SIGKILL");
-		} catch {}
-	}
+			lastErr = undefined;
+		} catch (e: any) {
+			if (e?.code !== "ESRCH") lastErr = e;
+		}
+	};
+
+	sendKillSignals();
 	if (!isProcessAlive(pid)) return { ok: true };
-	try {
-		process.kill(pid, "SIGKILL");
-	} catch (e: any) {
-		if (isProcessAlive(pid)) {
-			return { ok: false, errorMessage: e?.message || String(e) };
+	if (lastErr?.code === "EPERM") {
+		return { ok: false, errorMessage: lastErr.message || "EPERM" };
+	}
+
+	// POSIX SIGKILL delivery and kernel thread teardown finish asynchronously; wait briefly
+	const deadline = Date.now() + 1500;
+	let lastRetry = Date.now();
+	while (isProcessAlive(pid) && Date.now() < deadline) {
+		sleepSyncMs(15);
+		if (Date.now() - lastRetry >= 200) {
+			sendKillSignals();
+			lastRetry = Date.now();
 		}
 	}
-	return isProcessAlive(pid) ? { ok: false, errorMessage: `进程 ${pid} 仍存活` } : { ok: true };
+
+	if (!isProcessAlive(pid)) return { ok: true };
+	const errMsg = lastErr?.message ? `: ${lastErr.message}` : "";
+	return { ok: false, errorMessage: `进程 ${pid} 仍存活${errMsg}` };
 }
 
 /** 运行时后台执行进程树清理账本（供 ExecutionManager RunLease 使用） */
