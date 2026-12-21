@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Writable } from "node:stream";
+
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const scratch = mkdtempSync(join(tmpdir(), "pix-matrix-server-"));
 const originalCwd = process.cwd();
@@ -28,7 +30,7 @@ process.once("exit", () => {
 	rmSync(scratch, { recursive: true, force: true });
 });
 
-const url = pathToFileURL(join(originalCwd, "scripts/matrix-server.mjs")).href;
+const url = pathToFileURL(join(REPO_ROOT, "scripts/matrix-server.mjs")).href;
 const { createMatrixServer, getMatrixData, watchMatrixFile } = await import(url);
 const data = getMatrixData();
 assert.equal(data.version, "3.5.2");
@@ -42,7 +44,7 @@ const handler = server.listeners("request")[0] as (req: unknown, res: unknown) =
 const htmlSource = serverSource();
 
 function serverSource(): string {
-	return readFileSync(join(originalCwd, "scripts/matrix-server.mjs"), "utf8");
+	return readFileSync(join(REPO_ROOT, "scripts/matrix-server.mjs"), "utf8");
 }
 
 function invoke(method: string, path: string): { status: number; headers: Record<string, string>; body: string } {

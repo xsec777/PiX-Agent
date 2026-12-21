@@ -1,6 +1,6 @@
 {
   "name": "pix-extension",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "PiX — 假设驱动、自带纯 CLI 工具网关的 Pi Agent 发行版（扩展层）：RunLease 异步底座、真实隔离 Pi-Swarm 运行时、双层资产真值库与全链路脱敏",
   "type": "module",
   "main": "index.ts",

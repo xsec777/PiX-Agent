@@ -6,13 +6,18 @@
 
 基于 [@earendil-works/pi-coding-agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 扩展机制二次开发 · 不改上游一行代码 · 一切皆插件
 
-![PiX v5.0.0](https://img.shields.io/badge/PiX-v5.0.0-10b981?style=flat-square) ![pi 1.5.0](https://img.shields.io/badge/pi-1.5.0-2563eb?style=flat-square) ![pi-web 0.14.1](https://img.shields.io/badge/pi--web-0.14.1-2496ED?style=flat-square) ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white) ![机制验收](https://img.shields.io/badge/机制验收-9组-22c55e?style=flat-square) ![Live Matrix](https://img.shields.io/badge/Live%20Matrix-30142-8b5cf6?style=flat-square) ![工具卡](https://img.shields.io/badge/工具-38%E5%BC%A0%E5%8D%A1-22c55e?style=flat-square) ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
+![PiX v5.1.0](https://img.shields.io/badge/PiX-v5.1.0-10b981?style=flat-square) ![pi 1.5.0](https://img.shields.io/badge/pi-1.5.0-2563eb?style=flat-square) ![pi-web 0.14.1](https://img.shields.io/badge/pi--web-0.14.1-2496ED?style=flat-square) ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white) ![机制验收](https://img.shields.io/badge/机制验收-10组-22c55e?style=flat-square) ![Live Matrix](https://img.shields.io/badge/Live%20Matrix-30142-8b5cf6?style=flat-square) ![工具卡](https://img.shields.io/badge/工具-38%E5%BC%A0%E5%8D%A1-22c55e?style=flat-square) ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
 
 </div>
 
 ---
 
 ## ✨ 特性一览
+
+`v5.1.0` 在 `v5.0.0` 全自主架构基础上完成安全红线闭环、差分复验去噪、并发调度韧性与零环境残留工程硬化：
+- **全链路统一安全门禁（P0）**：打通 `mcp__pentrack__*` 钩子镜像前置链路；统一 Shell（`bash`/`powershell`/`bg_exec`/`exec_probe`）与结构化网关（`cli_exec`）护栏及 `ADSafetyGate` 防锁号记账（闭合字典名单与缺省 `-d` 绕过）；扩展 Redline #0（含 `.gov`/`.mil`/云元数据 IP）与 `sqlmap` 高危参数拦截；闭合 `TaskEnvelope` 裸 IP/裸域名越界绕过，支持跳板路由按主机名解析。
+- **差分验证精度、并发弹性与真延迟加载（P1）**：`verifier.ts` 强制时间盲注基线对比、报错差分对照排误并归一化时间戳/Epoch/Hex 动态噪声；`swarm-runtime.ts` 实现 `dispatchWorkers` 动态流控窗口调整、弹性等待预算与升档槽位容错；`asset-store.ts` 与 `state.ts` 接入文件互斥锁与会话 `cwd` 全链路传递；`tool-search-helper.ts` 在超阈值时主动卸载低频工具实现真实首轮 Schema 瘦身；闭合 `update_endpoint` L4 URL 归一化绕过。
+- **工程一致性与离线 CWD 解耦（P2）**：desktop `app/main.js` 优先加载随包定制版 `pi-web-source` UI，全面剥离硬编码私有路径并使全套离线 CI 测试彻底脱离 `process.cwd()` 耦合。
 
 `v5.0.0` 完成 RunLease 异步执行底座、真实隔离 Pi-Swarm 运行时、双层资产/证据存储与纯 CLI 结构化执行网关全量演进（并延续 `v3.8.1` 全链路脱敏、权限边界与运行健壮性防线）：
 - **RunLease 异步执行与双 Profile 收敛**：新增 `execution-manager.ts`（有界等待转后台 `bg_exec` / `exec_wait` / `exec_kill`、UTF-8/GBK 双解码、跨平台进程树级联终止）与 `runtime-config.ts`（开源安全默认 `public_ci` 脱敏 Profile，支持通过 `PIX_PROFILE=operator` 显式切换本地无遮蔽输出）。

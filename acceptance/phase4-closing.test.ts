@@ -7,7 +7,10 @@ import http from "node:http";
 import net from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { InMemoryCredentialStore } from "../extension/node_modules/@earendil-works/pi-ai/dist/index.js";
 import { defineTool, ModelRuntime } from "../extension/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { Type } from "../extension/node_modules/typebox/build/index.mjs";
@@ -327,8 +330,8 @@ try {
 	// 4. SPA api-recon 捕获文件解析与 ingestApiReconCapture 批量灌库
 	// -------------------------------------------------------------------------
 	console.log("[断言 4/6] site_map.json / api_merged.txt 解析与 EndpointLedger 批量入账...");
-	const hookPath = join(origCwd, "skills", "api-recon", "neutralizer-hook.js");
-	if (existsSync(join(origCwd, "skills", "api-recon"))) {
+	const hookPath = join(REPO_ROOT, "skills", "api-recon", "neutralizer-hook.js");
+	if (existsSync(join(REPO_ROOT, "skills", "api-recon"))) {
 		assert.equal(existsSync(join(origCwd, "skills", "api-recon", "SKILL.md")), true);
 		assert.equal(existsSync(hookPath), true);
 	}

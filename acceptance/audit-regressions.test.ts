@@ -7,7 +7,10 @@ import net from "node:net";
 import vm from "node:vm";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 import { saveArtifact, readArtifactSlice } from "../extension/artifacts.ts";
 import { isProcessAlive } from "../extension/cleanup-watchdog.ts";
@@ -475,7 +478,7 @@ try {
 	// -------------------------------------------------------------------------
 	// 9. skills/api-recon/neutralizer-hook.js fetch + XMLHttpRequest 双拦截验证（若存在私有技能目录）
 	// -------------------------------------------------------------------------
-	const apiReconHookPath = join(origCwd, "skills", "api-recon", "neutralizer-hook.js");
+	const apiReconHookPath = join(REPO_ROOT, "skills", "api-recon", "neutralizer-hook.js");
 	if (existsSync(apiReconHookPath)) {
 		console.log("[回归 9/9] api-recon neutralizer-hook.js 同步拦截并中和 fetch 与 XHR...");
 		const hookSource = readFileSync(apiReconHookPath, "utf8");

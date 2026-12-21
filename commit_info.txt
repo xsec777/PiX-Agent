@@ -1,6 +1,5 @@
-feat(runtime): 发布 v5.0.0 自主运行时底座、Pi-Swarm 子会话集群与纯 CLI 执行网关 (v5.0.0)
+release(v5.1.0): 完成 P0/P1/P2 全量审计修复、工程一致性硬化与测试 CWD 解耦 (v5.1.0)
 
-- Phase 1 异步执行与双 Profile 收敛：新增 execution-manager.ts（有界等待/后台续接/GBK双解码/RunLease进程树清理）与 runtime-config.ts（默认开源脱敏 Profile public_ci，支持显式切换 operator），扩展 exec-tools.ts 与 ProcessTreeCleanupRegistry。
-- Phase 2 真实隔离 Swarm 运行时：新增 swarm-runtime.ts 与 worker-context.ts（基于 pi-coding-agent 1.5 createAgentSession 物理隔离、AsyncLocalStorage 归属、FastTier 受挫自动升档 SmartTier 与并发/站点互斥协调），注册 spawn_worker / dispatch_workers / worker_submit 与 /swarm。
-- Phase 3~4 双层存储与闭环增强：新增 asset-store.ts、trace-store.ts、plan-store.ts、tool-search-helper.ts 与 intel-tools.ts，升级 verifier.ts（全方法/Header/Body占位符/SOCKS5跳板）、gate.ts（Finalizer四维结案门禁）、sniffer.ts（api-recon捕获入账）与 report-engine.ts（同根因归并），增强 matrix-server.mjs 只读下钻端点并保留全链路脱敏防线。
-- 纯 CLI 工具网关适配：新增 cli-runner.ts（cli_exec 结构化参数直调、自动解释器选择与隔离 scratch）、guard.ts 参数级红线护栏、toolbox 可扩展外部注册表及 pix-doctor.mjs --probe-tools 探活，全面脱敏私有路径与私密资产后通过全套 CI 验收与体检。
+- P0 安全门禁闭环：打通 mcp__pentrack__* 单向镜像死代码；统一 Shell/cli_exec 红线护栏与 AD 防锁号门禁；拓展 Redline #0（.gov/.mil/元数据）与 sqlmap 禁令；闭合 TaskEnvelope 裸 IP/域名绕过并支持主机名跳板路由；全面清零私有硬编码路径。
+- P1 运行时与算法硬化：Verifier 强制基线对比与动态噪声归一化；Swarm dispatchWorkers 动态流控窗口与有界槽位等待；workspace-assets 文件互斥锁与会话 cwd 传播；tool_search 真实卸载低频 deferred Schema；闭合 update_endpoint L4 URL 归一化绕过。
+- P2 工程收口：app/main.js 优先加载本地随包 pi-web-source；修复全量验收测试 CWD 依赖与目录残留并同步版本号至 5.1.0。

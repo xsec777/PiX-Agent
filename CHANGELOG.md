@@ -1,5 +1,19 @@
 # Changelog
 
+## 5.1.0（2026-12-21）— 安全红线全链路闭合、Verifier 去噪、Swarm 弹性调度与工程一致性硬化
+
+- **安全与权限边界闭环（P0）**：
+  - 修复 `hooks/tool-pipeline.ts` 中 `mcp__pentrack__*` 被 Shell 早期退出屏蔽导致的单向镜像死代码问题。
+  - 统一 `guard.ts` 与 `ad-safety.ts`：`detectDangerous()` 对 Shell 直调执行与 `validateCliGuardrails()` 同口径的红线/护栏校验（拦截绕过 `cli_exec` 的 `nuclei` 无 `-t`、`dirsearch --ext`、`tscanplus`、`sqlmap --eval/--os-cmd/--file-read`），扩展 Redline #0（含通用 `.gov`/`.mil` 及云元数据地址）；`checkADSafetyInvocation()` 闭合 `-u users.txt` 与缺省 `-d` 绕过并覆盖 `cli_exec`。
+  - 新增 `extractTargetCandidates()` 与 `findRouteForTarget()`：闭合 `TaskEnvelope` 仅校验 `https://` 导致的裸 IP/裸域名越界绕过，并使 `cli_exec` 与 `pivot-router.ts` 支持经超图主机名映射定位跳板代理；彻底移除外部注册表/环境硬编码路径，支持 `pix-config.json` 可选 `externalRoots`。
+- **精度、并发韧性与内存优化（P1）**：
+  - 硬化 `verifier.ts` `evaluateDifferential()`：`sqli_time` 强制要求存在基线对照组；数据库报错特征排除基准页固有静态报错；布尔长度差分归一化时间戳、Epoch 与长 Hex Trace 噪声并校验最小绝对差值；`tools/endpoint-tools.ts` 对齐 `normalizeEndpointUrl` 闭合 L4 假阴性门禁绕过。
+  - 修复 `swarm-runtime.ts`：`dispatchWorkers()` 动态读取 `AdaptiveThrottler` 并发窗口并支持有界外部等待预算（不再单次 100ms 提前判死），`runWorker` 升档复测赋予 `maxWaitForSlotMs` 容错。
+  - 新增 `asset-store.ts` 临界区文件互斥锁序列化 `.pix/workspace-assets.json` 并发读写，并在 `state.ts` / `hooks/session.ts` / `live-matrix.ts` 全链路传递会话 `workspaceCwd`。
+  - 升级 `tool-search-helper.ts` 及 15 个低频工具声明 `exposure: "deferred"`：移除仅限 `mcp__*` 的触发限制并真正将延迟工具移出首轮活跃工具集，配合 `tool_search` 按需加载。
+- **工程洁净度与 CWD 解耦（P2）**：
+  - `app/main.js` 优先加载本地定制 `pi-web-source`（含 `.next` 时）；修复 `matrix-server.test.ts`、`tactical-loader-v2.7.test.ts`、`phase2-swarm-runtime.test.ts`、`phase4-closing.test.ts` 与 `audit-regressions.test.ts` 的 `process.cwd()` 耦合与临时产物隔离，同步版本号至 `5.1.0`。
+
 ## 5.0.0（2026-12-15）— RunLease 异步底座、Pi-Swarm 运行时、双层证据存储与纯 CLI 结构化网关
 
 - **Phase 1 — RunLease 异步执行底座与双 Profile 配置收敛**：

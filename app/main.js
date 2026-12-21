@@ -72,6 +72,10 @@ function stopOwnedProcess(child) {
 }
 
 function findPiWebJs() {
+  const fs = require("fs");
+  const local = path.join(PROJECT_DIR, "pi-web-source", "bin", "pi-web.js");
+  const localNext = path.join(PROJECT_DIR, "pi-web-source", ".next");
+  if (fs.existsSync(local) && fs.existsSync(localNext)) return local;
   const npmGlobal = path.join(
     process.env.APPDATA || "",
     "npm",
@@ -81,9 +85,8 @@ function findPiWebJs() {
     "bin",
     "pi-web.js"
   );
-  if (require("fs").existsSync(npmGlobal)) return npmGlobal;
-  const local = path.join(PROJECT_DIR, "pi-web-source", "bin", "pi-web.js");
-  if (require("fs").existsSync(local)) return local;
+  if (fs.existsSync(npmGlobal)) return npmGlobal;
+  if (fs.existsSync(local)) return local;
   return null;
 }
 

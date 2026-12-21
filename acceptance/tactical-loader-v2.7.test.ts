@@ -1,9 +1,13 @@
 /** PiX v2.7.0 tactical JIT routing, cache, and excerpt assertions. */
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { searchTactics, extractTacticalSections } from "../extension/tactical-loader.ts";
 
-const root = join(process.cwd(), "skills", "xt", "skills");
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const root = join(REPO_ROOT, "skills", "xt", "skills");
+const xtExistedBefore = existsSync(join(REPO_ROOT, "skills", "xt"));
+const createdDirs: string[] = [];
 const fixtures = [
   ["active-directory-certificate-services", "ADCS ESC1 certificate", "intranet"],
   ["ntlm-relay-coercion", "NTLM PTH lateral", "intranet"],
@@ -11,8 +15,11 @@ const fixtures = [
 ] as const;
 for (const [name, title] of fixtures) {
   const dir = join(root, name);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "SKILL.md"), `# ${title}\n## SOP\n\`\`\`sh\necho lab\n\`\`\`\n`, "utf8");
+  if (!existsSync(join(dir, "SKILL.md"))) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "SKILL.md"), `# ${title}\n## SOP\n\`\`\`sh\necho lab\n\`\`\`\n`, "utf8");
+    createdDirs.push(dir);
+  }
 }
 try {
   const adcs = searchTactics("ADCS ESC1 certificate", 10);
@@ -28,5 +35,11 @@ try {
   if (searchTactics("ADCS ESC1 certificate", 10) !== adcs) throw Error("query cache reuse failed");
   console.log("v2.7 tactical loader checks passed: aliases, prioritization, slicing, cache.");
 } finally {
-  rmSync(join(process.cwd(), "skills", "xt"), { recursive: true, force: true });
+  if (!xtExistedBefore) {
+    rmSync(join(REPO_ROOT, "skills", "xt"), { recursive: true, force: true });
+  } else {
+    for (const dir of createdDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 }
