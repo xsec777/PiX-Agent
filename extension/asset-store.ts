@@ -10,7 +10,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
 	CredentialNode,
@@ -89,7 +89,46 @@ export function sanitizeIdForFile(rawId: string): string {
 	return rawId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "ep_unknown";
 }
 
-/** 原子写 JSON 文件（先写 .tmp 再 rename，防止并发/断电撕裂） */
+function syncSleepMs(ms: number): void {
+	try {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+	} catch {}
+}
+
+/** 工作区文件临界区互斥锁，序列化 `.pix/workspace-assets.json` 的并发读改写防止丢失更新 */
+function withWorkspaceAssetsLock<T>(cwd: string, fn: () => T): T {
+	const lockFile = join(cwd, ".pix", ".workspace-assets.lock");
+	const dir = dirname(lockFile);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	const deadline = Date.now() + 2000;
+	let fd: number | null = null;
+	while (fd === null) {
+		try {
+			fd = openSync(lockFile, "wx");
+		} catch (err: any) {
+			if (err?.code === "EEXIST") {
+				try {
+					const st = statSync(lockFile);
+					if (Date.now() - st.mtimeMs > 5000) unlinkSync(lockFile);
+				} catch {}
+				if (Date.now() >= deadline) break;
+				syncSleepMs(5);
+			} else {
+				break;
+			}
+		}
+	}
+	try {
+		return fn();
+	} finally {
+		if (fd !== null) {
+			try { closeSync(fd); } catch {}
+			try { unlinkSync(lockFile); } catch {}
+		}
+	}
+}
+
+/** 原子写 JSON 文件（先写 .tmp 再 rename，带 Windows 句柄短暂占用重试，防止并发/断电撕裂） */
 export function atomicWriteJsonFile(targetFile: string, data: unknown): void {
 	const dir = dirname(targetFile);
 	if (!existsSync(dir)) {
@@ -99,7 +138,18 @@ export function atomicWriteJsonFile(targetFile: string, data: unknown): void {
 	const tmpFile = `${targetFile}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
 	try {
 		writeFileSync(tmpFile, payload, "utf8");
-		renameSync(tmpFile, targetFile);
+		for (let attempt = 0; attempt < 3; attempt++) {
+			try {
+				renameSync(tmpFile, targetFile);
+				return;
+			} catch (err: any) {
+				if (attempt < 2 && (err?.code === "EPERM" || err?.code === "EBUSY" || err?.code === "EACCES")) {
+					syncSleepMs(10);
+					continue;
+				}
+				throw err;
+			}
+		}
 	} catch {
 		writeFileSync(targetFile, payload, "utf8");
 	} finally {
@@ -458,28 +508,30 @@ export function syncWorkspaceAssets(
 	},
 	cwd = process.cwd(),
 ): WorkspaceAssetsSnapshot {
-	const existing = readWorkspaceAssets(cwd);
-	const compactIncomingEndpoints = input.endpoints.map((ep) => compactEndpointForIndex(ep, cwd));
+	return withWorkspaceAssetsLock(cwd, () => {
+		const existing = readWorkspaceAssets(cwd);
+		const compactIncomingEndpoints = input.endpoints.map((ep) => compactEndpointForIndex(ep, cwd));
 
-	const mergedHosts = mergeHostNodes(existing.hosts, input.hosts);
-	const sessMap = new Map<string, PivotSessionNode>();
-	for (const s of existing.sessions) sessMap.set(s.id, s);
-	for (const s of input.sessions) sessMap.set(s.id, s);
-	const mergedSessions = Array.from(sessMap.values());
-	const mergedCredentials = mergeCredentials(existing.credentials, input.credentials);
-	const mergedEndpoints = mergeCompactEndpoints(existing.endpoints, compactIncomingEndpoints);
-	const coverage = computeWorkspaceCoverage(mergedHosts, mergedEndpoints);
+		const mergedHosts = mergeHostNodes(existing.hosts, input.hosts);
+		const sessMap = new Map<string, PivotSessionNode>();
+		for (const s of existing.sessions) sessMap.set(s.id, s);
+		for (const s of input.sessions) sessMap.set(s.id, s);
+		const mergedSessions = Array.from(sessMap.values());
+		const mergedCredentials = mergeCredentials(existing.credentials, input.credentials);
+		const mergedEndpoints = mergeCompactEndpoints(existing.endpoints, compactIncomingEndpoints);
+		const coverage = computeWorkspaceCoverage(mergedHosts, mergedEndpoints);
 
-	const snapshot: WorkspaceAssetsSnapshot = {
-		version: "3.0",
-		updatedAt: new Date().toISOString(),
-		hosts: mergedHosts,
-		sessions: mergedSessions,
-		credentials: mergedCredentials,
-		endpoints: mergedEndpoints,
-		coverage,
-	};
+		const snapshot: WorkspaceAssetsSnapshot = {
+			version: "3.0",
+			updatedAt: new Date().toISOString(),
+			hosts: mergedHosts,
+			sessions: mergedSessions,
+			credentials: mergedCredentials,
+			endpoints: mergedEndpoints,
+			coverage,
+		};
 
-	atomicWriteJsonFile(getWorkspaceAssetsPath(cwd), snapshot);
-	return snapshot;
+		atomicWriteJsonFile(getWorkspaceAssetsPath(cwd), snapshot);
+		return snapshot;
+	});
 }

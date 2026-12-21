@@ -32,6 +32,7 @@ import { emitMatrixUpdate } from "../live-matrix.ts";
 export function registerIntelTools(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "get_endpoint_detail",
+		exposure: "deferred",
 		label: "按需读取端点完整证据",
 		description:
 			"从 .pix/evidence/ 按需加载指定端点（ep_id 或 URL）的完整 HTTP 请求包、响应差分与全量 testHistory，避免在主状态摘要中携带大报文造成上下文膨胀。",
@@ -55,6 +56,7 @@ export function registerIntelTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "inherit_assets",
+		exposure: "deferred",
 		label: "工作区资产继承与覆盖率统计",
 		description:
 			"查看 `.pix/workspace-assets.json` 中的跨会话主机/服务/接口覆盖率统计，或显式将历史工作区资产（主机/跳板/凭据/端点）合并继承到当前会话（action=coverage | inherit）。",
@@ -109,6 +111,7 @@ export function registerIntelTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "search_traces",
+		exposure: "deferred",
 		label: "全文检索多 Worker 轨迹与产物",
 		description:
 			"跨 `.pix/traces/`（全部隔离 Worker 与命令行过程日志）和 `.pix/artifacts/`（大输出石碑文件）检索关键词或正则表达式，挖掘报错指纹、敏感响应头或未立项的隐藏路径；传 mode='list' 可列出活跃轨迹文件摘要。",
@@ -168,6 +171,7 @@ export function registerIntelTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "manage_plan",
+		exposure: "deferred",
 		label: "管理依赖型攻击链路待办",
 		description:
 			"创建或推进带前置依赖 (`dependsOn`) 与交付证据门禁 (`requiredEvidence`) 的跨轮攻击规划 (AttackPlan)。禁止跳过未完成前置步骤，防止长链路乱序或重复侦察。",

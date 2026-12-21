@@ -101,8 +101,28 @@ export async function prepareWorkerToolSearch(options: {
 	};
 }
 
+export const HOST_DEFERRED_TOOL_NAMES = new Set([
+	"spawn_worker",
+	"dispatch_workers",
+	"worker_submit",
+	"manage_plan",
+	"import_api_recon",
+	"inherit_assets",
+	"search_traces",
+	"get_endpoint_detail",
+	"retest_finding",
+	"analyze_credential_target",
+	"pivot_exec",
+	"export_facts",
+	"exec_status",
+	"exec_kill",
+	"exec_list",
+]);
+
 /**
- * 若主会话挂载了大量外部 MCP 工具且配置允许，主动激活内置 `tool_search` 工具以节约上下文 Token
+ * 为主控会话配置真实延迟加载（`tool_search`）：
+ * - 当工具总规模达到阈值（包含 PiX 自身工具与外部 MCP）或显式开启时，激活 `tool_search` 并卸载低频/延迟工具出首轮 Schema；
+ * - 若未配置 `tool_search` 或显式关闭 (`toolSearch=off`)，则兜底激活全部已登记工具避免不可达。
  */
 export function applyHostToolSearchPolicy(pi: ExtensionAPI): boolean {
 	try {
@@ -110,21 +130,43 @@ export function applyHostToolSearchPolicy(pi: ExtensionAPI): boolean {
 			return false;
 		}
 		const cfg = getRuntimeConfig();
-		if (cfg.toolSearch === "off") return false;
-
 		const allTools = pi.getAllTools();
-		const hasToolSearch = allTools.some((t) => t.name === "tool_search");
-		if (!hasToolSearch) return false;
+		const allToolNames = new Set(allTools.map((t) => t.name));
+		const hasToolSearch = allToolNames.has("tool_search");
+		const active = pi.getActiveTools();
+
+		if (cfg.toolSearch === "off" || !hasToolSearch) {
+			const missingPiXDeferred = allTools
+				.filter((t) => HOST_DEFERRED_TOOL_NAMES.has(t.name) && !active.includes(t.name))
+				.map((t) => t.name);
+			if (missingPiXDeferred.length > 0) {
+				pi.setActiveTools([...active, ...missingPiXDeferred]);
+				return true;
+			}
+			return false;
+		}
 
 		const hasExternalMcp = allTools.some((t) => t.name.startsWith("mcp__"));
+		const hasDeferredTools = allTools.some((t) => t.exposure === "deferred" || HOST_DEFERRED_TOOL_NAMES.has(t.name));
 		const shouldActivate =
 			cfg.toolSearch === "on" ||
-			(cfg.toolSearch === "auto" && hasExternalMcp && allTools.length >= cfg.toolSearchMinTools);
+			(cfg.toolSearch === "auto" && (hasExternalMcp || hasDeferredTools || allTools.length >= cfg.toolSearchMinTools));
 		if (!shouldActivate) return false;
 
-		const active = pi.getActiveTools();
-		if (!active.includes("tool_search")) {
-			pi.setActiveTools([...active, "tool_search"]);
+		const deferredSet = new Set(
+			allTools
+				.filter((t) => t.exposure === "deferred" || t.exposure === "codemode" || HOST_DEFERRED_TOOL_NAMES.has(t.name))
+				.map((t) => t.name),
+		);
+		const nextActive = active.filter((name) => !deferredSet.has(name));
+		if (!nextActive.includes("tool_search")) {
+			nextActive.push("tool_search");
+		}
+		if (
+			nextActive.length !== active.length ||
+			nextActive.some((name, idx) => active[idx] !== name)
+		) {
+			pi.setActiveTools(nextActive);
 			return true;
 		}
 		return false;

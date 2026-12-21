@@ -126,6 +126,7 @@ export function registerExecTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "exec_status",
+		exposure: "deferred",
 		label: "查询后台任务状态",
 		description: "非阻塞查询指定 executionId 的当前运行状态、已耗时及实时尾部输出预览；若已完成则返回规范化结果。",
 		parameters: Type.Object({
@@ -191,6 +192,7 @@ export function registerExecTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "exec_kill",
+		exposure: "deferred",
 		label: "终止后台任务进程树",
 		description: "强制终止指定 executionId 及其全部子进程树，防止挂死或多余流量。",
 		parameters: Type.Object({
@@ -218,6 +220,7 @@ export function registerExecTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "exec_list",
+		exposure: "deferred",
 		label: "列出近期后台任务",
 		description: "查看当前会话中正在运行及近期完成的异步执行任务清单。",
 		parameters: Type.Object({

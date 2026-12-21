@@ -343,6 +343,7 @@ export class SwarmRuntime {
 			workerId: undefined,
 			envelope: promotedEnvelope,
 			allowAutoEscalation: false,
+			maxWaitForSlotMs: options.maxWaitForSlotMs ?? 10_000,
 		});
 
 		return {
@@ -363,17 +364,21 @@ export class SwarmRuntime {
 		const envelopes = [...options.envelopes];
 		if (envelopes.length === 0) return [];
 
-		const poolWindow = globalWorkerPool.getMaxConcurrency();
-		const throttledWindow = globalAdaptiveThrottler.getCurrentWindow();
-		const maxConcurrent = Math.max(1, Math.min(options.maxConcurrency ?? poolWindow, poolWindow, throttledWindow));
+		const getEffectiveConcurrency = (): number => {
+			const poolWindow = globalWorkerPool.getMaxConcurrency();
+			const throttledWindow = globalAdaptiveThrottler.getCurrentWindow();
+			return Math.max(1, Math.min(options.maxConcurrency ?? poolWindow, poolWindow, throttledWindow));
+		};
 
 		const results = new Array<SwarmWorkerOutcome>(envelopes.length);
 		const pendingIndices = envelopes.map((_, idx) => idx);
 		const inFlight = new Map<Promise<void>, number>();
 		const reservedHosts = new Set<string>();
+		let externalBlockedSince: number | null = null;
+		const externalWaitBudgetMs = Math.max(0, options.maxWaitForSlotMs ?? 15_000);
 
 		const canStartNow = (envelope: TaskEnvelope): boolean => {
-			if (inFlight.size >= maxConcurrent) return false;
+			if (inFlight.size >= getEffectiveConcurrency()) return false;
 			const host = envelope.targetHost.trim().toLowerCase();
 			if (host && (reservedHosts.has(host) || globalHostMutex.isLocked(host))) return false;
 			const metrics = globalWorkerPool.getMetrics();
@@ -404,6 +409,7 @@ export class SwarmRuntime {
 				}
 				pendingIndices.splice(i, 1);
 				launched = true;
+				externalBlockedSince = null;
 				const normHost = env.targetHost.trim().toLowerCase();
 				if (normHost) reservedHosts.add(normHost);
 				const taskPromise = this.runWorker({
@@ -428,23 +434,31 @@ export class SwarmRuntime {
 			}
 
 			if (inFlight.size > 0 && (!launched || pendingIndices.length > 0)) {
+				externalBlockedSince = null;
 				await Promise.race(inFlight.keys());
 			} else if (!launched && pendingIndices.length > 0) {
-				// 存在外部占用导致的短暂无槽位或 HostMutex 锁，退让 100ms 再重试一轮；若彻底死锁则退出
-				await sleep(100, options.signal);
+				if (externalBlockedSince === null) externalBlockedSince = Date.now();
+				const elapsedWait = Date.now() - externalBlockedSince;
+				if (elapsedWait < externalWaitBudgetMs && !options.signal?.aborted) {
+					await sleep(Math.min(100, externalWaitBudgetMs - elapsedWait), options.signal);
+					if (!options.signal?.aborted && pendingIndices.some((idx) => canStartNow(envelopes[idx]))) {
+						externalBlockedSince = null;
+						continue;
+					}
+					if (Date.now() - externalBlockedSince < externalWaitBudgetMs && !options.signal?.aborted) {
+						continue;
+					}
+				}
+				// 等待预算耗尽或被取消后仍全阻塞，统一标记 slot_unavailable
 				if (pendingIndices.every((idx) => !canStartNow(envelopes[idx]))) {
-					// 再让一步以防刚好释放，仍满则报告 slot_unavailable
-					const stillBlocked = pendingIndices.every((idx) => !canStartNow(envelopes[idx]));
-					if (stillBlocked) {
-						while (pendingIndices.length > 0) {
-							const idx = pendingIndices.shift()!;
-							const env = envelopes[idx];
-							results[idx] = buildWorkerOutcome(env, `worker_blocked_${idx}`, {
-								success: false,
-								outcome: "slot_unavailable",
-								summary: `无法获取 WorkerPool 槽位或 HostMutex(${env.targetHost}) 被外部持续锁定。`,
-							});
-						}
+					while (pendingIndices.length > 0) {
+						const idx = pendingIndices.shift()!;
+						const env = envelopes[idx];
+						results[idx] = buildWorkerOutcome(env, `worker_blocked_${idx}`, {
+							success: false,
+							outcome: "slot_unavailable",
+							summary: `无法获取 WorkerPool 槽位或 HostMutex(${env.targetHost}) 被外部持续锁定。`,
+						});
 					}
 				}
 			}

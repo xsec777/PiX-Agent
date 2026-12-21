@@ -174,6 +174,7 @@ export function registerReconPivotTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "pivot_exec",
+		exposure: "deferred",
 		label: "生成跳板代理路由命令",
 		description: "自动检查目标 IP 是否位于内网，若是且已建跳板，自动将其包装为 proxychains 代理链执行命令。",
 		parameters: Type.Object({

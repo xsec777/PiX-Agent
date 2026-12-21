@@ -227,6 +227,17 @@ const BASE_INTERVAL_MS: Record<Mode, number> = { pent: 2000, redt: 1000 };
 // ---------------------------------------------------------------------------
 
 let state: PixState = freshState();
+let activeWorkspaceCwd: string | null = null;
+
+/** 记录当前活动会话的工作区目录（供未显式传 ctx.cwd 的落盘路径统一回落） */
+export function setWorkspaceCwd(cwd?: string): void {
+	const trimmed = typeof cwd === "string" ? cwd.trim() : "";
+	activeWorkspaceCwd = trimmed || null;
+}
+
+export function getWorkspaceCwd(explicitCwd?: string): string {
+	return (explicitCwd && explicitCwd.trim()) || activeWorkspaceCwd || process.cwd();
+}
 
 function freshState(): PixState {
 	return {
@@ -253,6 +264,7 @@ export function getState(): PixState {
 /** 重置内存会话状态为全新空白会话（供新会话切换或测试用） */
 export function resetState(newMode?: Mode): void {
 	state = freshState();
+	activeWorkspaceCwd = null;
 	if (newMode) setMode(newMode);
 }
 
@@ -269,7 +281,7 @@ export function pushResult(ok: boolean): void {
 }
 
 /** 构建紧凑化只读状态副本：将大体积 HTTP 报文/历史拆出到 `.pix/evidence/`，同步更新工作区资产真值库 */
-function buildCompactedStateForPersistence(cwd = process.cwd()): PixState {
+function buildCompactedStateForPersistence(cwd = getWorkspaceCwd()): PixState {
 	const baseState = shouldMaskByDefault() ? sanitizeSnapshotState(state) : state;
 	const compactEndpoints = (baseState.endpoints ?? []).map((ep) => compactEndpointForIndex(ep, cwd));
 	syncWorkspaceAssets(
@@ -290,16 +302,16 @@ function buildCompactedStateForPersistence(cwd = process.cwd()): PixState {
 
 /** 写入会话（append-only；Pi 保证落盘）+
  *  双写 cwd/pix-state.json（原子写）——索引与证据正文分离，跨会话不膨胀 */
-export function persist(pi: ExtensionAPI): void {
+export function persist(pi: ExtensionAPI, cwd = getWorkspaceCwd()): void {
 	let compacted: PixState;
 	try {
-		compacted = buildCompactedStateForPersistence(process.cwd());
+		compacted = buildCompactedStateForPersistence(cwd);
 	} catch {
 		compacted = shouldMaskByDefault() ? sanitizeSnapshotState(state) : state;
 	}
 	pi.appendEntry(STATE_TYPE, compacted);
 	try {
-		writeStateSnapshot(compacted);
+		writeStateSnapshot(compacted, cwd);
 	} catch {
 		// cwd 存档失败静默（会话内持久化仍可用）
 	}
@@ -998,14 +1010,14 @@ export function recordEndpoint(params: {
 		});
 
 		try {
-			offloadEndpointEvidence(ep, process.cwd());
+			offloadEndpointEvidence(ep, getWorkspaceCwd());
 		} catch {}
 
 		return ep;
 	}
 
 	/** 按需加载端点的完整 HTTP 证据请求/响应与全部 testHistory（无损还原分片存储） */
-	export function getEndpointDetail(idOrUrl: string, cwd = process.cwd()): EndpointNode | null {
+	export function getEndpointDetail(idOrUrl: string, cwd = getWorkspaceCwd()): EndpointNode | null {
 		state.endpoints ??= [];
 		const normalizedTarget = normalizeEndpointUrl(idOrUrl);
 		const mem = state.endpoints.find(
@@ -1033,7 +1045,7 @@ export function recordEndpoint(params: {
 	}
 
 	/** 统计当前会话与工作区全局资产的合并覆盖率 */
-	export function getWorkspaceCoverage(cwd = process.cwd()): WorkspaceCoverageReport {
+	export function getWorkspaceCoverage(cwd = getWorkspaceCwd()): WorkspaceCoverageReport {
 		const ws = readWorkspaceAssets(cwd);
 		const combinedEps: EndpointNode[] = [...(state.endpoints ?? [])];
 		for (const wep of ws.endpoints) {

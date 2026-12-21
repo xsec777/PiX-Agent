@@ -7,10 +7,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	getState,
+	getWorkspaceCwd,
 	persist,
 	resetSectionLines,
 	restoreFromEntries,
 	setHistoryLines,
+	setWorkspaceCwd,
 } from "../state.ts";
 import { buildSection } from "../rules.ts";
 import { resetSensors } from "../sensor.ts";
@@ -48,12 +50,13 @@ export function registerSessionHooks(pi: ExtensionAPI): void {
 		resetMirror();
 		const entries = ctx.sessionManager.getEntries() as unknown[];
 		const { restored, migrated } = restoreFromEntries(pi, entries);
+		setWorkspaceCwd(ctx?.cwd);
 		applyHostToolSearchPolicy(pi);
 		// 新会话默认不自动注入上一会话的旧历史资产，保持新会话纯净空白
 		setHistoryLines([]);
 		const st0 = getState();
 		st0.sessionStartedAt = Date.now();
-		persist(pi);
+		persist(pi, getWorkspaceCwd(ctx?.cwd));
 		const state = getState();
 		nodeCountAtStart = state.nodes.length;
 		edgeCountAtStart = state.edges.length;
@@ -75,8 +78,8 @@ export function registerSessionHooks(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("agent_before_settle", async () => {
-		const verdict = verifyFinalizerGate(process.cwd());
+	pi.on("agent_before_settle", async (_event, ctx) => {
+		const verdict = verifyFinalizerGate(ctx?.cwd ?? getWorkspaceCwd());
 		if (verdict.blocked) {
 			return {
 				continue: true,

@@ -27,6 +27,7 @@ function formatWorkerOutcomeSummary(r: SwarmWorkerOutcome): string {
 export function registerSwarmTools(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "spawn_worker",
+		exposure: "deferred",
 		label: "派发隔离 Worker 渗透子会话",
 		description:
 			"【Planner 主控专用】针对特定待测端点生成不可变 TaskEnvelope 任务信封，派生真实隔离的 Pi 子会话 (无主控历史泄露、独立 WatchdogCeiling 与 AsyncLocalStorage 归属)，自动路由 FastTier/SmartTier 模型并可触发 bypassing 自动升档复测。",
@@ -96,6 +97,7 @@ export function registerSwarmTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "dispatch_workers",
+		exposure: "deferred",
 		label: "批量并发调度隔离 Worker",
 		description:
 			"【Planner 主控专用】批量派发多个端点的隔离 Worker 子会话，自动受 WorkerPool 并发窗口、AdaptiveThrottler 动态降级与同站点 HostMutex 互斥锁协调调度。",
@@ -172,6 +174,7 @@ export function registerSwarmTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "worker_submit",
+		exposure: "deferred",
 		label: "Worker 强制终结与状态对账",
 		description:
 			"【Worker 子会话专用】Worker 终结测试时必须调用的专用收口工具。严格按照 confirmed / escalating / bypassing / rejected 四态契约校验成果，将结构化结果回写主控端点台账，级联水合新资产并释放槽位资源。",

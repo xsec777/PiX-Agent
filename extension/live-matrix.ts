@@ -15,6 +15,7 @@ import {
 	getAllEndpoints,
 	getMatrixMetrics,
 	getPendingEndpointsQueue,
+	getWorkspaceCwd,
 	type HostNode,
 	type EndpointNode,
 	type MatrixMetrics,
@@ -103,7 +104,7 @@ function buildLiveMatrixSnapshot(source: string): LiveMatrixSnapshot {
 		hosts,
 		endpoints,
 		plan: getAllPlanSteps(),
-		traces: listTraceSummaries(process.cwd(), 20),
+		traces: listTraceSummaries(getWorkspaceCwd(), 20),
 	};
 }
 
@@ -117,14 +118,14 @@ export function emitMatrixUpdate(source = "state_change"): void {
 	debounceTimer.unref?.();
 }
 
-export function flushLiveMatrix(source = "manual"): LiveMatrixSnapshot | null {
+export function flushLiveMatrix(source = "manual", explicitCwd?: string): LiveMatrixSnapshot | null {
 	if (debounceTimer) {
 		clearTimeout(debounceTimer);
 		debounceTimer = null;
 	}
 	const snapshot = buildLiveMatrixSnapshot(source);
 	const payload = JSON.stringify(snapshot, null, 2);
-	const cwd = process.cwd();
+	const cwd = getWorkspaceCwd(explicitCwd);
 	const targetFile = join(cwd, "pix-live-matrix.json");
 	const tmpFile = join(cwd, `pix-live-matrix.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
 	try {
@@ -146,9 +147,9 @@ export function flushLiveMatrix(source = "manual"): LiveMatrixSnapshot | null {
 	}
 }
 
-export function readLiveMatrixSnapshot(): LiveMatrixSnapshot | null {
+export function readLiveMatrixSnapshot(explicitCwd?: string): LiveMatrixSnapshot | null {
 	try {
-		const p = join(process.cwd(), "pix-live-matrix.json");
+		const p = join(getWorkspaceCwd(explicitCwd), "pix-live-matrix.json");
 		if (!existsSync(p)) return null;
 		return JSON.parse(readFileSync(p, "utf8"));
 	} catch {

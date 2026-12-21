@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import {
 	getAllEndpoints,
 	getEndpointDetail,
+	normalizeEndpointUrl,
 	persist,
 	recordEndpoint,
 	updateEndpointStatus,
@@ -92,7 +93,10 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 		async execute(_toolCallId, params): Promise<AgentToolResult<any>> {
 			if (params.status === "rejected") {
 				const allEps = getAllEndpoints();
-				const currentEp = allEps.find((e) => e.id === params.idOrUrl || e.url === params.idOrUrl);
+				const normalizedTarget = normalizeEndpointUrl(params.idOrUrl);
+				const currentEp = allEps.find(
+					(e) => e.id === params.idOrUrl || e.url === params.idOrUrl || normalizeEndpointUrl(e.url) === normalizedTarget,
+				);
 				if (currentEp) {
 					const l4Check = verifyL4Falsification(currentEp);
 					if (!l4Check.allowed) {
@@ -136,6 +140,7 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "export_facts",
+		exposure: "deferred",
 		label: "导出客观事实底表",
 		description: "一键将已确认的资产拓扑、凭据、端点状态机与漏洞原始请求响应包导出为独立的结构化事实底表（JSON / Markdown / targets.csv），解耦数据收集与报告格式。",
 		parameters: Type.Object({
@@ -336,6 +341,7 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "retest_finding",
+		exposure: "deferred",
 		label: "复测历史漏洞并更新状态",
 		description:
 			"针对历史 confirmed/bypassing 端点执行主动二次差分复测，核实漏洞是否依然可复现或已被修复，并自动更新端点台账与测试履历。",
@@ -422,6 +428,7 @@ export function registerEndpointTools(pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "import_api_recon",
+		exposure: "deferred",
 		label: "批量导入 SPA API 测绘结果",
 		description:
 			"直接导入 api-recon 三门中和录制产出的 site_map.json 或 api_merged.txt（支持传文件路径 filePath 或内联内容 rawContent），自动过滤静态资源并批量写入 EndpointLedger 待测状态机。",

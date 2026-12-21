@@ -73,6 +73,13 @@ function sanitizeVerdict(verdict: VerificationVerdict): VerificationVerdict {
 	};
 }
 
+function normalizeVolatileResponseNoise(body: string): string {
+	return body
+		.replace(/\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<TS>")
+		.replace(/\b\d{10,13}\b/g, "<EPOCH>")
+		.replace(/\b[a-f0-9]{16,64}\b/gi, "<HEX>");
+}
+
 /** 评估两次 HTTP 探针响应的机械差分 */
 export function evaluateDifferential(
 	probe: VerificationProbe,
@@ -80,11 +87,19 @@ export function evaluateDifferential(
 	falseResp?: { status: number; body: string; timeMs: number },
 ): VerificationVerdict {
 	const safeTargetUrl = shouldMaskByDefault() ? sanitizeUrl(probe.targetUrl) : probe.targetUrl;
-	// 1. 时间盲注机械差分判定
+	// 1. 时间盲注机械差分判定（强制存在对照组基线，消除单次偶发抖动误报）
 	if (probe.vulnType === "sqli_time") {
+		if (!falseResp) {
+			return sanitizeVerdict({
+				reproduced: false,
+				verdict: "inconclusive",
+				confidence: "low",
+				summary: `缺少对照组基线响应（trueResp=${trueResp.timeMs}ms），单次耗时不能确证时间盲注`,
+			});
+		}
 		const delayThresholdMs = 4000;
 		if (trueResp.timeMs >= delayThresholdMs) {
-			const baselineTime = falseResp ? falseResp.timeMs : 500;
+			const baselineTime = falseResp.timeMs;
 			if (trueResp.timeMs - baselineTime >= 3500) {
 				return sanitizeVerdict({
 					reproduced: true,
@@ -101,19 +116,19 @@ export function evaluateDifferential(
 			reproduced: false,
 			verdict: "inconclusive",
 			confidence: "low",
-			summary: `时延未达预期：探测时延 ${trueResp.timeMs}ms 未突破 4000ms 阈值`,
+			summary: `时延未达预期：探测时延 ${trueResp.timeMs}ms (基线 ${falseResp.timeMs}ms) 未突破差分阈值`,
 		});
 	}
 
-	// 2. 报错注入指纹匹配
+	// 2. 报错注入指纹匹配（对照 falseResp 排除页面固有静态 SQL 报错）
 	for (const pat of SQL_ERROR_PATTERNS) {
-		if (pat.test(trueResp.body)) {
+		if (pat.test(trueResp.body) && (!falseResp || !pat.test(falseResp.body))) {
 			const hit = trueResp.body.match(pat)?.[0] || "SQL Error";
 			return sanitizeVerdict({
 				reproduced: true,
 				verdict: "confirmed",
 				confidence: "high",
-				summary: `数据库底层报错特征确证：命中指纹「${hit}」`,
+				summary: `数据库底层报错特征确证：命中差分指纹「${hit}」`,
 				diffSignature: `SQL_Error_Pattern_${hit.slice(0, 20)}`,
 				evidenceRequest: `${probe.method || "GET"} ${safeTargetUrl} (Payload: ${probe.truePayload})`,
 				evidenceResponse: `HTTP ${trueResp.status}\n${trueResp.body.slice(0, 300)}...`,
@@ -124,9 +139,14 @@ export function evaluateDifferential(
 	// 3. 布尔盲注 / 逻辑绕过 真假差分比对 (True vs False)
 	if (falseResp) {
 		const statusDiff = trueResp.status !== falseResp.status;
-		const lenDiff = Math.abs(trueResp.body.length - falseResp.body.length);
-		const baseLen = Math.max(1, falseResp.body.length);
+		const normTrue = normalizeVolatileResponseNoise(trueResp.body);
+		const normFalse = normalizeVolatileResponseNoise(falseResp.body);
+		const lenDiff = Math.abs(normTrue.length - normFalse.length);
+		const minNormLen = Math.min(normTrue.length, normFalse.length);
+		const maxNormLen = Math.max(normTrue.length, normFalse.length);
+		const baseLen = Math.max(1, normFalse.length);
 		const changeRate = (lenDiff / baseLen) * 100;
+		const meaningfulDelta = minNormLen === 0 ? maxNormLen >= 4 : lenDiff >= 12;
 
 		// 状态码差分 (例如 200 vs 403 / 500)
 		if (statusDiff && (trueResp.status === 200 || falseResp.status === 200)) {
@@ -141,20 +161,20 @@ export function evaluateDifferential(
 			});
 		}
 
-		// 响应体长度波动率 > 20%
-		if (changeRate >= 20) {
+		// 响应体归一化有效长度波动率 >= 20% 且绝对差值达最小阈值
+		if (changeRate >= 20 && meaningfulDelta) {
 			return sanitizeVerdict({
 				reproduced: true,
 				verdict: "confirmed",
 				confidence: "medium",
-				summary: `布尔内容差分坐实：真假探针长度变化率达 ${changeRate.toFixed(1)}% (真: ${trueResp.body.length}B, 假: ${falseResp.body.length}B)`,
+				summary: `布尔内容差分坐实：真假探针有效长度变化率达 ${changeRate.toFixed(1)}% (真: ${trueResp.body.length}B, 假: ${falseResp.body.length}B)`,
 				diffSignature: `LengthChange_${changeRate.toFixed(1)}%`,
 				evidenceRequest: `[TRUE] ${safeTargetUrl}\nPayload: ${probe.truePayload}`,
 				evidenceResponse: `[TRUE Length] ${trueResp.body.length} Bytes vs [FALSE Length] ${falseResp.body.length} Bytes`,
 			});
 		}
 
-		// 两次完全一致，说明参数被无害化过滤
+		// 两次有效正文完全一致，说明参数被无害化过滤或仅存在动态时间戳/Nonce噪声
 		if (!statusDiff && lenDiff === 0) {
 			return sanitizeVerdict({
 				reproduced: false,

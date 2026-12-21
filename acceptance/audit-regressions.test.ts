@@ -15,18 +15,26 @@ import { ExecutionManager, globalExecutionManager } from "../extension/execution
 import { registerSessionHooks } from "../extension/hooks/session.ts";
 import { finalizeShellOutput, evaluateShellPreExecution, registerToolPipelineHooks } from "../extension/hooks/tool-pipeline.ts";
 import { registerExecTools } from "../extension/tools/exec-tools.ts";
+import { registerEndpointTools } from "../extension/tools/endpoint-tools.ts";
 import { registerSwarmTools } from "../extension/tools/swarm-tools.ts";
 import {
 	getAllCredentials,
 	getAllEndpoints,
 	getEndpointById,
 	getState,
+	getWorkspaceCwd,
+	persist,
 	recordCredential,
 	recordEndpoint,
 	recordHost,
 	resetState,
 	restoreFromEntries,
+	setWorkspaceCwd,
 } from "../extension/state.ts";
+import { syncWorkspaceAssets, readWorkspaceAssets } from "../extension/asset-store.ts";
+import { flushLiveMatrix } from "../extension/live-matrix.ts";
+import { applyHostToolSearchPolicy } from "../extension/tool-search-helper.ts";
+import { globalSwarmRuntime } from "../extension/swarm-runtime.ts";
 import { globalWorkerPool } from "../extension/worker-pool.ts";
 import { globalWatchdogCeiling } from "../extension/watchdog.ts";
 import { globalAdaptiveThrottler } from "../extension/throttler.ts";
@@ -35,7 +43,7 @@ import { globalADSafetyGate } from "../extension/ad-safety.ts";
 import { detectTunnelCommand } from "../extension/tunnel-gate.ts";
 import { resetReconciledResults } from "../extension/worker-result.ts";
 import { createTaskEnvelope } from "../extension/task-envelope.ts";
-import { executeDifferentialProbe } from "../extension/verifier.ts";
+import { evaluateDifferential, executeDifferentialProbe } from "../extension/verifier.ts";
 import { readMatrixArtifactSlice } from "../scripts/matrix-server.mjs";
 import { buildMergedPixConfig } from "../scripts/install.mjs";
 
@@ -548,6 +556,105 @@ try {
 	} else {
 		console.log("[回归 9/9] 跳过私有 api-recon hook 测试（公开仓库不含 skills/api-recon）。");
 	}
+
+	// -------------------------------------------------------------------------
+	// 10. P1 加固回归：Verifier 防误报、L4 归一化、workspace CWD/资产序列化、tool_search 卸载与 Swarm 槽位等待
+	// -------------------------------------------------------------------------
+	console.log("[回归 10/10] P1 Verifier 防误报、L4 URL 归一化、工作区锁定、tool_search 卸载与 Swarm 弹性等待...");
+
+	// 10a. Verifier 防误报
+	const timeNoBase = evaluateDifferential(
+		{ targetUrl: "https://v.test/item?id=1", vulnType: "sqli_time", truePayload: "1' AND SLEEP(5)--" },
+		{ status: 200, body: "ok", timeMs: 4500 },
+	);
+	assert.equal(timeNoBase.verdict, "inconclusive", "无基线对照的 sqli_time 不得单凭单次慢响应确证");
+
+	const staticSqlErr = evaluateDifferential(
+		{ targetUrl: "https://v.test/item?id=1", vulnType: "sqli_boolean", truePayload: "'", falsePayload: "1" },
+		{ status: 500, body: "You have an error in your SQL syntax near id", timeMs: 20 },
+		{ status: 500, body: "You have an error in your SQL syntax near id", timeMs: 20 },
+	);
+	assert.notEqual(staticSqlErr.verdict, "confirmed", "对照基线同样返回 SQL 报错时不得误报确证");
+
+	const noisyBool = evaluateDifferential(
+		{ targetUrl: "https://v.test/item?id=1", vulnType: "sqli_boolean", truePayload: "1", falsePayload: "2" },
+		{ status: 200, body: "ok ts=2026-12-21T09:00:00Z trace=0123456789abcdef id=9", timeMs: 15 },
+		{ status: 200, body: "ok ts=2026-12-21T09:00:01.123Z trace=fedcba9876543210 id=10", timeMs: 16 },
+	);
+	assert.notEqual(noisyBool.verdict, "confirmed", "仅时间戳/短数字/16位trace噪声差异不得误报布尔注入");
+
+	// 10b. update_endpoint L4 URL 归一化防绕过
+	resetState("pent");
+	const epMock = createMockPi();
+	registerEndpointTools(epMock.pi);
+	const epNorm = recordEndpoint({ url: "https://l4-norm.test:443/v?b=2&a=1", method: "GET" });
+	const updateEpTool = epMock.tools.get("update_endpoint");
+	const l4Blocked = await updateEpTool.execute("tc_l4_norm", {
+		idOrUrl: "https://l4-norm.test:443/v?a=1&b=2",
+		status: "rejected",
+	});
+	assert.equal(l4Blocked.details?.blocked, true, "未归一化 URL 变体传 rejected 时必须受 L4 证伪门禁拦截");
+
+	// 10c. setWorkspaceCwd 落盘跟随 + syncWorkspaceAssets 串行合并保真
+	const wsIsolated = mkdtempSync(join(tmpdir(), "pix-ws-isolated-"));
+	const strayCwd = mkdtempSync(join(tmpdir(), "pix-ws-stray-"));
+	try {
+		process.chdir(strayCwd);
+		setWorkspaceCwd(wsIsolated);
+		assert.equal(getWorkspaceCwd(), wsIsolated);
+		persist(epMock.pi);
+		flushLiveMatrix("ws_cwd_test");
+		assert.equal(existsSync(join(wsIsolated, "pix-state.json")), true, "persist(pi) 应写入会话绑定的 workspace CWD");
+		assert.equal(existsSync(join(wsIsolated, "pix-live-matrix.json")), true, "flushLiveMatrix 应写入 workspace CWD");
+		assert.equal(existsSync(join(strayCwd, "pix-state.json")), false, "不应错写入游离 process.cwd()");
+		syncWorkspaceAssets({ hosts: [recordHost({ ips: ["10.77.0.1"] })], sessions: [], credentials: [], endpoints: [] }, wsIsolated);
+		syncWorkspaceAssets({ hosts: [recordHost({ ips: ["10.77.0.2"] })], sessions: [], credentials: [], endpoints: [] }, wsIsolated);
+		const wsFinal = readWorkspaceAssets(wsIsolated);
+		assert.ok(wsFinal.hosts.length >= 2, "多次 syncWorkspaceAssets 合并不得丢主机");
+	} finally {
+		process.chdir(tmpDir);
+		resetState("pent");
+		rmSync(wsIsolated, { recursive: true, force: true });
+		rmSync(strayCwd, { recursive: true, force: true });
+	}
+
+	// 10d. applyHostToolSearchPolicy 即使无外部 MCP 也能激活并实际从 active set 卸载 deferred 工具
+	let mockActive = [
+		"bash",
+		"cli_exec",
+		"toolbox",
+		...Array.from({ length: 18 }, (_, i) => `tool_${i}`),
+		"spawn_worker",
+		"manage_plan",
+		"export_facts",
+	];
+	const tsMockPi: any = {
+		getAllTools: () => mockActive.map((name) => ({ name, exposure: name === "spawn_worker" ? "deferred" : "direct" })).concat([{ name: "tool_search", exposure: "model-only" }]),
+		getActiveTools: () => [...mockActive],
+		setActiveTools: (next: string[]) => { mockActive = [...next]; },
+	};
+	const tsChanged = applyHostToolSearchPolicy(tsMockPi);
+	assert.equal(tsChanged, true, "超过阈值时应激活 tool_search 并裁剪 deferred 工具");
+	assert.equal(mockActive.includes("tool_search"), true);
+	assert.equal(mockActive.includes("spawn_worker"), false, "deferred 工具应从首轮 active 列表卸载");
+	assert.equal(mockActive.includes("manage_plan"), false, "HOST_DEFERRED_TOOL_NAMES 应从首轮 active 列表卸载");
+
+	// 10e. dispatchWorkers 外部短暂占满时等待释放而非立即 100ms 失败
+	globalWorkerPool.reset();
+	const heldSlot = globalWorkerPool.acquireSlot({ workerId: "hold-ext", endpointId: "ep_hold", targetHost: "slot-wait.test" });
+	assert.ok(heldSlot);
+	setTimeout(() => {
+		globalWorkerPool.releaseSlot("hold-ext", "completed");
+	}, 150);
+	const waitOutcomes = await globalSwarmRuntime.dispatchWorkers({
+		envelopes: [createTaskEnvelope({ endpointId: epNorm.id, targetUrl: "https://slot-wait.test/ok" })],
+		cwd: tmpDir,
+		agentDir: tmpDir,
+		maxWaitForSlotMs: 1200,
+	});
+	assert.notEqual(waitOutcomes[0]?.outcome, "slot_unavailable", "外部占位 150ms 释放后 dispatchWorkers 应继续执行而非 100ms 立即失败");
+	globalWorkerPool.reset();
+	console.log("  → 通过 ✓");
 
 	console.log("\n==================================================================");
 	console.log("🎉  PiX QA 回归修复验收断言 100% 绿色通过！");
