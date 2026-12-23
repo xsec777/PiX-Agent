@@ -1,6 +1,13 @@
 {
   "name": "pix",
   "version": "5.1.0",
-  "description": "PiX",
+  "private": true,
+  "description": "PiX-Agent desktop shell launcher",
+  "license": "MIT",
+  "author": "PiX Contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xsec777/PiX-Agent.git"
+  },
   "main": "main.js"
 }

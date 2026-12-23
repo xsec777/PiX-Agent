@@ -1,6 +1,6 @@
 # PiX-Agent Domain Context
 
-本文件是 PiX 自动化渗透测试系统的**目标架构词表**。v3.0.0 增加了 TaskEnvelope、WorkerPool、WatchdogCeiling、TerminationContract 与 WorkerResult 的离线契约原语，但仍未提供真实 Pi 子会话执行器、取消回收或用户侧 Swarm 工具注册；Planner/Worker 调度等词条仍是目标设计，**不构成 v3.0.0 已交付自主集群承诺**。各项实现状态以对应 ADR 和实际代码为准；下文的强制性措辞描述设计约束，不能视为当前代码已执行的全部门禁。
+本文件是 PiX 自动化渗透测试系统的**领域术语表与架构词表**。自 `v5.0.0` 起，仓库已落地真实隔离的 Pi-Swarm 运行时（`swarm-runtime.ts`、`worker-context.ts`）、用户侧 Swarm 工具（`spawn_worker` / `dispatch_workers` / `worker_submit`）、RunLease 异步执行网关（`execution-manager.ts`、`cli-runner.ts`）以及混合报告接线（`report.ts`）；`v5.1.0` 进一步闭合安全门禁、差分去噪与动态流控。各项细节与边界仍以对应 ADR 和实际代码为准。
 
 文档中的域名、IP、账号、凭据占位符、报文与攻防场景均为虚构示例，不代表真实秘密或已完成的实测。
 

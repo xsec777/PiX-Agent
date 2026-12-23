@@ -27,7 +27,7 @@
   - 升级 `verifier.ts` 与 `tools/endpoint-tools.ts` 支持全 HTTP 方法、Header/Body `{{PAYLOAD}}` 注入、SOCKS5 跳板隧道透传与 `retest_finding` 复测；升级 `gate.ts` 四维 Finalizer 结案门禁、`sniffer.ts` 批量解析与 `import_api_recon`、`report-engine.ts` 同根因归并总览及 `matrix-server.mjs` 只读下钻接口。
 - **纯 CLI 结构化执行网关与全面脱敏发布**：
   - 新增 `cli-runner.ts`（`cli_exec` 结构化参数数组执行、自动解释器/DLL 环境加载与 `scratch` 目录隔离）及 `guard.ts` 工具级参数红线护栏，扩展 `toolbox.ts` 支持可配置 `PIX_CLI_REGISTRY` 外部注册表，新增 `scripts/pix-doctor.mjs --probe-tools` 无头探活。
-  - 彻底清理本机私有盘符路径、内网/特定目标标识及私有技能文件，保留 `v3.8.1` 全链路脱敏与权限防线并完成 32 项全量离线 CI 回归校验。
+  - 彻底清理本机私有盘符路径、内网/特定目标标识及私有技能文件，保留 `v3.8.1` 全链路脱敏与权限防线并完成 **31 组**全量离线测试套件（连同 `tsc` 与 `pix-doctor` 共 **33 项** CI 校验）。
 
 ## 3.8.1（2026-12-01）— 运行时健壮性加固与运维脚本异常防呆
 
@@ -45,7 +45,7 @@
 
 - 扩展层模块化重构：将原 `extension/index.ts` 按职责拆分为 `mermaid.ts`、`hooks/`（`session.ts`、`tool-pipeline.ts`）、`commands/pix-commands.ts`（新增 `/report` 与 `/cleanup`）与 `tools/`（`graph-tools.ts`、`recon-pivot-tools.ts`、`endpoint-tools.ts`、`cred-scope-tools.ts`），同步递归更新 `tsconfig.json` 与 `scripts/install.mjs` 递归部署前强类型检查。
 - 状态机与取证合规强制接管：
-  - `state.ts` 接入 URL 规范化（`normalizeEndpointUrl`）与已终结状态（`confirmed` / `false_positive`）防降级覆写，并在 `updateEndpointStatus()` 强制执行 `redactEvidenceRequest` 与 `runResponseHygieneGate`（`pii-masker.ts` 对截断函数补充幂等保护）。
+  - `state.ts` 接入 URL 规范化（`normalizeEndpointUrl`）与状态记录标准化（注：实际 `EndpointStatus` 使用 `rejected` 而非 `false_positive`），并在 `updateEndpointStatus()` 强制执行 `redactEvidenceRequest` 与 `runResponseHygieneGate`（`pii-masker.ts` 对截断函数补充幂等保护）。
   - `sniffer.ts` 将 Nuclei `medium`/`high`/`critical` 命中流转为 `escalating` 而非直接 `confirmed`，要求结合 `verifier.ts` 或人工复核确认。
   - `exporter.ts` 新增 `maskSecretValue()` 与 `sanitizeEndpointForExport()`，默认脱敏导出凭据与敏感响应片段（可通过 `{ maskSecrets: false }` 显式关闭）。
 - 主动 HTTP 双探针与调度/矩阵耦合：
@@ -194,8 +194,6 @@
 
 ## 2.7.0（2026-11-12）— JIT 战术同义词路由、查询缓存与结构感知上下文切片
 
-## 2.7.0（2026-11-12）— JIT 战术同义词路由、查询缓存与结构感知上下文切片
-
 - 扩展 ADCS/ESC1、NTLM/PTH、Kerberos/ticket、tunnel、lateral 等战术同义词路由，并提高别名目标匹配权重；
 - 增加最多缓存 128 项的内存 LRU 风格检索缓存，重复查询复用结果；
 - 调整 Markdown 章节切片：优先保留 SOP、Playbook、代码块与高价值章节，按长度预算裁切；
@@ -334,7 +332,7 @@
   AI 思维工具本体）、/pix export 文本导出、agent_end 自动快照、boardOverlay/
   mergeBoardEdits 数据模型（老会话 JSONL 里 pix-board-edit 条目的读回兼容，不再有新
   条目产生）、报告/镜像等全部 agent 侧能力
-- 迁移：git tag `board-v3` 锚定可视化时代的完整实现（2a72976），需要时可复活
+- 历史记录：可视化时代实现曾以本地标签 `board-v3`（`2a72976`）归档，未包含于当前远端标签集。
 - 验收 31/31 · section 6/6 · sensor 16/16 · 门禁 10/10 · 正则 7/7 · tsc 0 error；
   真机复验：画板按钮/host 全消失、30146 已死、推理菜单补丁无回归
 

@@ -4,7 +4,7 @@
  * 模块分层：
  *   hooks/     生命周期与工具控制面管线（session.ts / tool-pipeline.ts）
  *   commands/  斜杠命令（pix-commands.ts）
- *   tools/     工具注册（graph-tools.ts / recon-pivot-tools.ts / endpoint-tools.ts / cred-scope-tools.ts）
+ *   tools/     工具注册（graph-tools / recon-pivot-tools / endpoint-tools / cred-scope-tools / swarm-tools / exec-tools / intel-tools）
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

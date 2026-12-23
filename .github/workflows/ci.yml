@@ -51,5 +51,11 @@ jobs:
       - name: Run engineering-hardening regression
         run: node --experimental-strip-types acceptance/engineering-hardening.test.ts
 
+      - name: Check launcher and helper script syntax
+        run: |
+          node --check app/main.js
+          for s in scripts/*.mjs; do node --check "$s"; done
+          python3 -m py_compile scripts/patch-piweb.py
+
       - name: Verify Environment Doctor
         run: node scripts/pix-doctor.mjs

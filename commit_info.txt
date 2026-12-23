@@ -1,5 +1,0 @@
-release(v5.1.0): 完成 P0/P1/P2 全量审计修复、工程一致性硬化与测试 CWD 解耦 (v5.1.0)
-
-- P0 安全门禁闭环：打通 mcp__pentrack__* 单向镜像死代码；统一 Shell/cli_exec 红线护栏与 AD 防锁号门禁；拓展 Redline #0（.gov/.mil/元数据）与 sqlmap 禁令；闭合 TaskEnvelope 裸 IP/域名绕过并支持主机名跳板路由；全面清零私有硬编码路径。
-- P1 运行时与算法硬化：Verifier 强制基线对比与动态噪声归一化；Swarm dispatchWorkers 动态流控窗口与有界槽位等待；workspace-assets 文件互斥锁与会话 cwd 传播；tool_search 真实卸载低频 deferred Schema；闭合 update_endpoint L4 URL 归一化绕过。
-- P2 工程收口：app/main.js 优先加载本地随包 pi-web-source；修复全量验收测试 CWD 依赖与目录残留并同步版本号至 5.1.0。

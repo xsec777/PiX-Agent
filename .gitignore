@@ -37,8 +37,6 @@ skills/xt/
 skills/recon/
 skills/api-recon/
 pi-web-source/
-.pix/artifacts/
-extension/.cache/
 
 # 构建与二进制
 app/node_modules/

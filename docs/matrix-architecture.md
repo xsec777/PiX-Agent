@@ -1,6 +1,9 @@
 # PiX 攻防接口状态机与闭环机制白皮书 (Mechanism Architecture Whitepaper)
 
-本文说明目标流程与 v2.9.1 的实际实现边界。推荐流程和设计约束不等同于代码已强制执行；尚未实现的 Worker 架构及相关机制见各 ADR 的版本状态。文中的域名、IP、报文、统计与场景均为虚构示例，不代表真实秘密、已发现漏洞或实测结果。
+> [!NOTE]
+> **`v5.1.0` 演进说明**：本文初稿基于 `v2.9.1`。当前版本（`v5.1.0`）已落地多项升级：`verifier.ts` 支持主动 HTTP 差分探针与基线去噪、`artifacts.ts` 对写盘失败返回 `isSaved: false` 并保留脱敏输出、`scripts/matrix-server.mjs` 支持 `GET`/`HEAD`/`OPTIONS` 及 `/api/artifact`、`/api/traces`、`/api/plan`、`/api/endpoint` 只读端点，`swarm-runtime.ts` 已接入真实 Worker 子会话。最新总览见 [`docs/README.md`](./README.md) 与 [`docs/adr/README.md`](./adr/README.md)。
+
+本文说明目标流程与初版 `v2.9.1` 的实际实现边界。推荐流程和设计约束不等同于代码已强制执行；尚未实现的 Worker 架构及相关机制见各 ADR 的版本状态。文中的域名、IP、报文、统计与场景均为虚构示例，不代表真实秘密、已发现漏洞或实测结果。
 
 ## 一、设计动机
 

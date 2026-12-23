@@ -14,8 +14,8 @@
  *      推理级别菜单固定为 auto/low/medium/high（PiX 出厂行为）
  *
  * 不做（用户自主）：
- *   - 不写 mcp.json（burp / chrome-devtools 等推荐 MCP 见 README §MCP）
- *   - 不装 skill（三大渗透技能包按 README §技能 自行接入）
+ *   - 不写 mcp.json（burp / chrome-devtools 等推荐 MCP 见 README.md）
+ *   - 不装外部私有 skill 包（按需加入 pi 技能路径即可）
  */
 
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -190,13 +190,13 @@ function restartPiweb() {
 		for (const p of out.split(/\s+/)) if (/^\d+$/.test(p)) pidSet.add(p);
 		const pids = [...pidSet];
 		if (pids.length === 0) {
-			console.log("pi-web 未在运行，无需重启（启动用 scripts/pix-web.cmd）");
+			console.log("pi-web 未在运行，无需重启（启动请运行根目录 PiX-Web.cmd）");
 			return;
 		}
 		for (const pid of pids) {
 			spawnSync("taskkill", ["/PID", pid, "/T", "/F"], { stdio: "ignore", shell: false });
 		}
-		console.log(`已停止 pi-web 进程链（${pids.length} 个 PID：${pids.join(",")}）。重新启动：scripts/pix-web.cmd，然后浏览器强刷。`);
+		console.log(`已停止 pi-web 进程链（${pids.length} 个 PID：${pids.join(",")}）。重新启动：运行根目录 PiX-Web.cmd，然后浏览器强刷。`);
 	} catch (e) {
 		console.error("重启 pi-web 失败：", e.message);
 		process.exitCode = 1;
