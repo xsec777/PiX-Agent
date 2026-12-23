@@ -40,31 +40,7 @@ PiX-Agent 将资深安全工程师的工作纪律固化为可扩展的运行时�
 
 ## 系统架构
 
-```mermaid
-flowchart LR
-    subgraph Host["Pi Host 运行时"]
-        CLI["Pi CLI / TUI"]
-        WEB["pi-web :30141"]
-        APP["Electron 桌面壳 (app/)"]
-    end
-    subgraph Ext["PiX 扩展层 (extension/)"]
-        HOOKS["hooks/session.ts · tool-pipeline.ts"]
-        GUARD["guard.ts · ad-safety.ts · tunnel-gate.ts"]
-        STATE["state.ts · asset-store.ts · trace-store.ts · plan-store.ts"]
-        EXEC["cli-runner.ts · execution-manager.ts · cleanup-watchdog.ts"]
-        SWARM["swarm-runtime.ts · worker-pool.ts · throttler.ts · model-tiering.ts"]
-        REP["report-engine.ts · executive-summary.ts · exporter.ts"]
-        TB["toolbox.ts · toolbox-data.ts (38 张卡)"]
-    end
-    Host --> HOOKS
-    HOOKS --> GUARD
-    HOOKS --> STATE
-    HOOKS --> EXEC
-    HOOKS --> SWARM
-    EXEC --> TB
-    STATE -->|"只读快照"| MATRIX["Live Matrix SSE :30142<br/>GET / HEAD / OPTIONS"]
-    STATE --> REP
-```
+<img src="assets/architecture.svg" alt="PiX-Agent v5.1.0 System Architecture" width="100%">
 
 ---
 

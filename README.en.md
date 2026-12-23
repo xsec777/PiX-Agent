@@ -16,6 +16,8 @@
 
 PiX-Agent extends [`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) **without modifying upstream source code**, turning disciplined security-assessment workflows into runtime guardrails, state machines, and structured tooling.
 
+<img src="assets/architecture.svg" alt="PiX-Agent v5.1.0 System Architecture" width="100%">
+
 ## What's Included in `v5.1.0`
 
 - **Unified Guardrails & Safety Gates**: Consistent Shell and structured `cli_exec` guardrails (`guard.ts`), `ADSafetyGate` lockout accounting (`ad-safety.ts`), `TaskEnvelope` hostname/IP boundary checks, and redaction-first default profile `public_ci` (`runtime-config.ts`).

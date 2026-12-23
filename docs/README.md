@@ -18,14 +18,4 @@
 
 ## v5.1.0 运行时架构总览
 
-```mermaid
-flowchart TD
-    Host["Pi Host (TUI / pi-web :30141 / Electron app)"] --> Hooks["extension/hooks/<br/>session.ts · tool-pipeline.ts"]
-    Hooks --> Security["安全与脱敏<br/>guard.ts · ad-safety.ts · tunnel-gate.ts · redaction.ts · pii-masker.ts"]
-    Hooks --> Tools["35 个注册工具 (15 个 deferred)<br/>exec / endpoint / graph / intel / recon-pivot / swarm / cred-scope"]
-    Tools --> Exec["RunLease 异步与 CLI 网关<br/>execution-manager.ts · cli-runner.ts · toolbox.ts"]
-    Tools --> Swarm["Pi-Swarm 隔离运行时<br/>swarm-runtime.ts · worker-context.ts · worker-pool.ts · throttler.ts"]
-    Tools --> Store["双层状态与证据存储<br/>state.ts · asset-store.ts · trace-store.ts · plan-store.ts · artifacts.ts"]
-    Store --> Matrix["scripts/matrix-server.mjs (:30142)<br/>只读 SSE / API (GET/HEAD/OPTIONS)"]
-    Store --> Report["report-engine.ts · executive-summary.ts · exporter.ts"]
-```
+<img src="../assets/architecture.svg" alt="PiX-Agent v5.1.0 System Architecture" width="100%">
